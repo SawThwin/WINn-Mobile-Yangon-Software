@@ -1,0 +1,6 @@
+{
+  "name": "WINn Mobile Yangon",
+  "description": "WINn Mobile Yangon ဖုန်းအရောင်းစင်တာအတွက် POS အရောင်းဘောင်ချာ၊ ကုန်ပစ္စည်းလက်ကျန်၊ ပြုပြင်ရေးဝန်ဆောင်မှုနှင့် ဖောက်သည်စီမံခန့်ခွဲမှု ဆော့ဖ်ဝဲ။",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
