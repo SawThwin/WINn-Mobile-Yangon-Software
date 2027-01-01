@@ -198,12 +198,12 @@ export function RepairsView({
     if (status === 'ready') return 'text-emerald-700';
     if (status === 'delivered') return 'text-slate-500';
     if (status === 'repairing' || status === 'diagnosing') return 'text-amber-700';
-    return 'text-[#0B5FFF]';
+    return 'text-[#F97316]';
   };
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 lg:flex-row lg:items-center lg:justify-between">
+      <div className="glass-card flex flex-col gap-3 rounded-2xl p-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-1 flex-wrap items-center gap-2.5">
           <div className="relative min-w-[220px] flex-1 max-w-sm">
             <Search
@@ -215,7 +215,7 @@ export function RepairsView({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={t(lang, 'Ticket၊ ဖောက်သည်၊ မော်ဒယ် ရှာမည်...', 'Search ticket, customer, device...')}
-              className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-slate-50/70 pr-3 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#0B5FFF] focus:bg-white focus:outline-none"
+              className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-slate-50/70 pr-3 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#F97316] focus:bg-white focus:outline-none"
             />
           </div>
 
@@ -251,14 +251,14 @@ export function RepairsView({
         <button
           type="button"
           onClick={openAdd}
-          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-[#0B5FFF] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#084BCC] whitespace-nowrap shrink-0"
+          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-[#F97316] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#EA580C] whitespace-nowrap shrink-0"
         >
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
           {t(lang, 'ပြုပြင်ရေးလက်ခံမည်', 'New Repair Ticket')}
         </button>
       </div>
 
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+      <div className="glass-card overflow-hidden rounded-2xl">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
@@ -334,7 +334,7 @@ export function RepairsView({
                             })
                           }
                           aria-label="Update repair status"
-                          className={`min-h-[32px] rounded-md border border-slate-200 bg-white px-2 text-xs font-medium focus:border-[#0B5FFF] focus:outline-none ${statusTextColor(
+                          className={`min-h-[32px] rounded-md border border-slate-200 bg-white px-2 text-xs font-medium focus:border-[#F97316] focus:outline-none ${statusTextColor(
                             rep.status,
                           )}`}
                         >
@@ -429,7 +429,7 @@ export function RepairsView({
                         onClick={() => setForm({ ...form, branch: b })}
                         className={`min-h-[36px] rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
                           active
-                            ? 'border-[#0B5FFF] bg-[#EEF4FF] text-[#0B5FFF]'
+                            ? 'border-[#F97316] bg-[#FFF7ED] text-[#F97316]'
                             : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                         }`}
                       >
@@ -449,7 +449,7 @@ export function RepairsView({
                     type="text"
                     value={form.customerName}
                     onChange={(e) => setForm({ ...form, customerName: e.target.value })}
-                    className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 focus:border-[#0B5FFF] focus:outline-none"
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 focus:border-[#F97316] focus:outline-none"
                   />
                 </label>
                 <label className="flex flex-col gap-1.5">
@@ -461,7 +461,7 @@ export function RepairsView({
                     value={form.customerPhone}
                     onChange={(e) => setForm({ ...form, customerPhone: e.target.value })}
                     placeholder="09-..."
-                    className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 font-mono focus:border-[#0B5FFF] focus:outline-none"
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 font-mono focus:border-[#F97316] focus:outline-none"
                   />
                 </label>
               </div>
@@ -473,7 +473,7 @@ export function RepairsView({
                     type="text"
                     value={form.deviceBrand}
                     onChange={(e) => setForm({ ...form, deviceBrand: e.target.value })}
-                    className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 focus:border-[#0B5FFF] focus:outline-none"
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 focus:border-[#F97316] focus:outline-none"
                   />
                 </label>
                 <label className="flex flex-col gap-1.5 sm:col-span-2">
@@ -485,7 +485,7 @@ export function RepairsView({
                     value={form.deviceModel}
                     onChange={(e) => setForm({ ...form, deviceModel: e.target.value })}
                     placeholder="iPhone 14 Pro"
-                    className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 focus:border-[#0B5FFF] focus:outline-none"
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 focus:border-[#F97316] focus:outline-none"
                   />
                 </label>
               </div>
@@ -499,7 +499,7 @@ export function RepairsView({
                   value={form.technician}
                   onChange={(e) => setForm({ ...form, technician: e.target.value })}
                   placeholder="Ko Aung Myo"
-                  className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 focus:border-[#0B5FFF] focus:outline-none"
+                  className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 focus:border-[#F97316] focus:outline-none"
                 />
               </label>
 
@@ -511,7 +511,7 @@ export function RepairsView({
                   rows={2}
                   value={form.issue}
                   onChange={(e) => setForm({ ...form, issue: e.target.value })}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 focus:border-[#0B5FFF] focus:outline-none"
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 focus:border-[#F97316] focus:outline-none"
                 />
               </label>
 
@@ -525,7 +525,7 @@ export function RepairsView({
                     min={0}
                     value={form.estimatedCost}
                     onChange={(e) => setForm({ ...form, estimatedCost: e.target.value })}
-                    className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 font-mono tabular-nums focus:border-[#0B5FFF] focus:outline-none"
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 font-mono tabular-nums focus:border-[#F97316] focus:outline-none"
                   />
                 </label>
                 <label className="flex flex-col gap-1.5">
@@ -537,7 +537,7 @@ export function RepairsView({
                     min={0}
                     value={form.deposit}
                     onChange={(e) => setForm({ ...form, deposit: e.target.value })}
-                    className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 font-mono tabular-nums focus:border-[#0B5FFF] focus:outline-none"
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 font-mono tabular-nums focus:border-[#F97316] focus:outline-none"
                   />
                 </label>
                 <label className="flex flex-col gap-1.5">
@@ -549,7 +549,7 @@ export function RepairsView({
                     onChange={(e) =>
                       setForm({ ...form, paymentMethod: e.target.value as PaymentMethod })
                     }
-                    className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-2.5 focus:border-[#0B5FFF] focus:outline-none"
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-2.5 focus:border-[#F97316] focus:outline-none"
                   >
                     {REPAIR_PAYMENT_METHODS.map((m) => (
                       <option key={m} value={m}>
@@ -568,7 +568,7 @@ export function RepairsView({
                   <select
                     value={form.status}
                     onChange={(e) => setForm({ ...form, status: e.target.value as RepairStatus })}
-                    className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 focus:border-[#0B5FFF] focus:outline-none"
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 focus:border-[#F97316] focus:outline-none"
                   >
                     {REPAIR_STATUS_ORDER.map((status) => (
                       <option key={status} value={status}>
@@ -585,7 +585,7 @@ export function RepairsView({
                     type="date"
                     value={form.promisedDate}
                     onChange={(e) => setForm({ ...form, promisedDate: e.target.value })}
-                    className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 font-mono focus:border-[#0B5FFF] focus:outline-none"
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 font-mono focus:border-[#F97316] focus:outline-none"
                   />
                 </label>
               </div>
@@ -598,7 +598,7 @@ export function RepairsView({
                   type="text"
                   value={form.notes}
                   onChange={(e) => setForm({ ...form, notes: e.target.value })}
-                  className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 focus:border-[#0B5FFF] focus:outline-none"
+                  className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 focus:border-[#F97316] focus:outline-none"
                 />
               </label>
 
@@ -631,7 +631,7 @@ export function RepairsView({
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[38px] rounded-lg bg-[#0B5FFF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#084BCC]"
+                  className="min-h-[38px] rounded-lg bg-[#F97316] px-4 py-2 text-xs font-semibold text-white hover:bg-[#EA580C]"
                 >
                   {editing
                     ? t(lang, 'ပြင်ဆင်မှု သိမ်းမည်', 'Save Changes')

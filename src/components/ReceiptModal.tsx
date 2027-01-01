@@ -10,7 +10,7 @@ import {
   getInvoicePayments,
   getPaymentMethodLabel,
 } from '../lib/format';
-import { REPAIR_STATUS_LABELS, formatWarranty, t } from '../lib/i18n';
+import { CATEGORY_LABELS, REPAIR_STATUS_LABELS, formatWarranty, t } from '../lib/i18n';
 import type {
   Language,
   RepairTicket,
@@ -58,7 +58,7 @@ export function ReceiptModal({
             <button
               type="button"
               onClick={handlePrint}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#0B5FFF] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#084BCC] whitespace-nowrap shrink-0"
+              className="btn-orange inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0"
             >
               <Printer className="h-3.5 w-3.5" aria-hidden="true" />
               {t(lang, 'Print ထုတ်မည်', 'Print')}
@@ -190,6 +190,19 @@ function SaleReceiptBody({
             </span>
           </div>
         )}
+        {(invoice.soldByName || invoice.soldByUsername) && (
+          <div className="flex justify-between gap-4">
+            <span className="text-slate-500">
+              {t(lang, 'အရောင်းစာရေး', 'Cashier')}
+            </span>
+            <span className="text-right font-medium text-slate-800">
+              {invoice.soldByName || invoice.soldByUsername}
+              {invoice.soldByName && invoice.soldByUsername
+                ? ` (@${invoice.soldByUsername})`
+                : ''}
+            </span>
+          </div>
+        )}
         {invoice.status === 'voided' && (
           <div className="flex justify-between gap-4 font-semibold text-red-700">
             <span>{t(lang, 'အခြေအနေ', 'Status')}</span>
@@ -199,36 +212,56 @@ function SaleReceiptBody({
       </div>
 
       <div className="space-y-3 border-b border-dashed border-slate-300 pb-3">
-        {invoice.items.map((item, idx) => (
-          <div key={`${item.productId}-${idx}`} className="space-y-0.5">
-            <div className="flex items-start justify-between gap-3">
-              <span className="font-semibold text-slate-900">
-                {item.name}
-              </span>
-              <span className="font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap">
-                {formatMMK(item.unitPrice * item.qty)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
-              <span>
-                {formatSpecs(item.storage, item.ram)} · {item.color} · {formatWarranty(item.warrantyMonths, lang)}
-              </span>
-              <span className="font-mono tabular-nums whitespace-nowrap">
-                {item.qty} × {item.unitPrice.toLocaleString('en-US')}
-              </span>
-            </div>
-            {item.imei && (
-              <div className="font-mono text-[11px] text-slate-600 tabular-nums">
-                {item.imei2 ? 'IMEI 1' : 'IMEI'}: {item.imei}
+        {invoice.items.map((item, idx) => {
+          const specs = formatSpecs(item.storage, item.ram);
+          const categoryText = item.category ? CATEGORY_LABELS[lang][item.category] : '';
+          const metaParts = [
+            specs ? `RAM/ROM: ${specs}` : '',
+            item.color?.trim() ?? '',
+            formatWarranty(item.warrantyMonths, lang),
+          ].filter(Boolean);
+          const imei1 = item.imei?.trim() ?? '';
+          const imei2 = item.imei2?.trim() ?? '';
+          return (
+            <div key={`${item.productId}-${idx}`} className="space-y-0.5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <span className="font-semibold text-slate-900">
+                    {item.brand && !item.name.toLowerCase().includes(item.brand.toLowerCase())
+                      ? `${item.brand} ${item.name}`
+                      : item.name}
+                  </span>
+                  {(item.sku || categoryText) && (
+                    <div className="mt-0.5 font-mono text-[10px] text-slate-500 tabular-nums">
+                      {[item.sku ? `SKU: ${item.sku}` : '', categoryText]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
+                  )}
+                </div>
+                <span className="font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap">
+                  {formatMMK(item.unitPrice * item.qty)}
+                </span>
               </div>
-            )}
-            {item.imei2 && (
-              <div className="font-mono text-[11px] text-slate-600 tabular-nums">
-                IMEI 2: {item.imei2}
+              <div className="flex items-start justify-between gap-2 text-[11px] text-slate-600">
+                <span>{metaParts.join(' · ')}</span>
+                <span className="font-mono tabular-nums whitespace-nowrap">
+                  {item.qty} × {item.unitPrice.toLocaleString('en-US')}
+                </span>
               </div>
-            )}
-          </div>
-        ))}
+              {imei1 && (
+                <div className="font-mono text-[11px] text-slate-700 tabular-nums">
+                  {imei2 ? 'IMEI 1' : 'IMEI'}: <span className="font-medium text-slate-900">{imei1}</span>
+                </div>
+              )}
+              {imei2 && (
+                <div className="font-mono text-[11px] text-slate-700 tabular-nums">
+                  IMEI 2: <span className="font-medium text-slate-900">{imei2}</span>
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
 
       <div className="space-y-1.5">

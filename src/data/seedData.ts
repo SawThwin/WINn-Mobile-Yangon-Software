@@ -930,13 +930,13 @@ const seedRepairs: RepairTicket[] = [
 
 export function createSeedDatabase(): ShopDatabase {
   return {
-    version: 2,
-    products: seedProducts.map((p) => ({ ...p })),
-    sales: seedSales
-      .map((s) => ({ ...s, items: s.items.map((i) => ({ ...i })) }))
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
-    repairs: seedRepairs.map((r) => ({ ...r })),
-    customers: seedCustomers.map((c) => ({ ...c })),
+    version: 4,
+    products: [],
+    sales: [],
+    repairs: [],
+    customers: [],
     settings: { ...seedSettings },
+    lastInvoiceSeq: 0,
+    lastRepairSeq: 0,
   };
 }

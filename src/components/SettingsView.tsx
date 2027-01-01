@@ -3,23 +3,42 @@ import { Download, RotateCcw, Upload } from 'lucide-react';
 import { downloadFile } from '../lib/format';
 import { t } from '../lib/i18n';
 import { isValidDatabase } from '../lib/storage';
-import type { Language, ShopDatabase, ShopSettings } from '../types/shop';
+import type { Language, ShopDatabase, ShopSettings, UserAccount } from '../types/shop';
+import { AccountsPanel } from './AccountsPanel';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface SettingsViewProps {
   db: ShopDatabase;
+  currentUserId: string;
   lang: Language;
   onUpdateSettings: (settings: ShopSettings) => void;
   onImportDatabase: (nextDb: ShopDatabase) => void;
   onResetDatabase: () => void;
+  onAddUser: (user: UserAccount) => void;
+  onToggleUserActive: (userId: string) => void;
+  onUpdateUserProfile: (
+    userId: string,
+    updates: {
+      displayName: string;
+      username: string;
+      passwordSalt?: string;
+      passwordHash?: string;
+    },
+  ) => void;
+  onDeleteUser: (userId: string) => void;
 }
 
 export function SettingsView({
   db,
+  currentUserId,
   lang,
   onUpdateSettings,
   onImportDatabase,
   onResetDatabase,
+  onAddUser,
+  onToggleUserActive,
+  onUpdateUserProfile,
+  onDeleteUser,
 }: SettingsViewProps) {
   const [form, setForm] = useState<ShopSettings>(db.settings);
   const [savedNotice, setSavedNotice] = useState('');
@@ -73,10 +92,20 @@ export function SettingsView({
   };
 
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+    <div className="space-y-6">
+      <AccountsPanel
+        users={db.users ?? []}
+        currentUserId={currentUserId}
+        lang={lang}
+        onAddUser={onAddUser}
+        onToggleUserActive={onToggleUserActive}
+        onUpdateProfile={onUpdateUserProfile}
+        onDeleteUser={onDeleteUser}
+      />
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
       <form
         onSubmit={handleSave}
-        className="space-y-5 rounded-xl border border-slate-200 bg-white p-6 lg:col-span-2"
+        className="glass-card space-y-5 rounded-2xl p-6 lg:col-span-2"
       >
         <div>
           <h2 className="text-base font-semibold leading-relaxed text-slate-900">
@@ -98,7 +127,7 @@ export function SettingsView({
               type="text"
               value={form.shopName}
               onChange={(e) => setForm({ ...form, shopName: e.target.value })}
-              className="min-h-[42px] w-full rounded-lg border border-slate-200 px-3.5 py-2 leading-relaxed focus:border-[#0B5FFF] focus:outline-none"
+              className="min-h-[42px] w-full rounded-lg border border-slate-200 px-3.5 py-2 leading-relaxed focus:border-[#F97316] focus:outline-none"
             />
           </label>
           <label className="flex flex-col gap-2">
@@ -107,7 +136,7 @@ export function SettingsView({
               type="text"
               value={form.phone}
               onChange={(e) => setForm({ ...form, phone: e.target.value })}
-              className="min-h-[42px] w-full rounded-lg border border-slate-200 px-3.5 py-2 font-mono leading-relaxed focus:border-[#0B5FFF] focus:outline-none"
+              className="min-h-[42px] w-full rounded-lg border border-slate-200 px-3.5 py-2 font-mono leading-relaxed focus:border-[#F97316] focus:outline-none"
             />
           </label>
         </div>
@@ -118,7 +147,7 @@ export function SettingsView({
             type="text"
             value={form.tagline}
             onChange={(e) => setForm({ ...form, tagline: e.target.value })}
-            className="min-h-[42px] w-full rounded-lg border border-slate-200 px-3.5 py-2 leading-relaxed focus:border-[#0B5FFF] focus:outline-none"
+            className="min-h-[42px] w-full rounded-lg border border-slate-200 px-3.5 py-2 leading-relaxed focus:border-[#F97316] focus:outline-none"
           />
         </label>
 
@@ -130,7 +159,7 @@ export function SettingsView({
             type="text"
             value={form.address}
             onChange={(e) => setForm({ ...form, address: e.target.value })}
-            className="min-h-[42px] w-full rounded-lg border border-slate-200 px-3.5 py-2 leading-relaxed focus:border-[#0B5FFF] focus:outline-none"
+            className="min-h-[42px] w-full rounded-lg border border-slate-200 px-3.5 py-2 leading-relaxed focus:border-[#F97316] focus:outline-none"
           />
         </label>
 
@@ -142,7 +171,7 @@ export function SettingsView({
             type="text"
             value={form.branch2Address ?? ''}
             onChange={(e) => setForm({ ...form, branch2Address: e.target.value })}
-            className="min-h-[42px] w-full rounded-lg border border-slate-200 px-3.5 py-2 leading-relaxed focus:border-[#0B5FFF] focus:outline-none"
+            className="min-h-[42px] w-full rounded-lg border border-slate-200 px-3.5 py-2 leading-relaxed focus:border-[#F97316] focus:outline-none"
           />
         </label>
 
@@ -154,7 +183,7 @@ export function SettingsView({
             rows={2}
             value={form.receiptFooter}
             onChange={(e) => setForm({ ...form, receiptFooter: e.target.value })}
-            className="w-full rounded-lg border border-slate-200 px-3.5 py-2.5 leading-relaxed focus:border-[#0B5FFF] focus:outline-none"
+            className="w-full rounded-lg border border-slate-200 px-3.5 py-2.5 leading-relaxed focus:border-[#F97316] focus:outline-none"
           />
         </label>
 
@@ -169,14 +198,14 @@ export function SettingsView({
             onChange={(e) =>
               setForm({ ...form, defaultLowStock: Number(e.target.value) || 0 })
             }
-            className="min-h-[42px] w-full rounded-lg border border-slate-200 px-3.5 py-2 font-mono leading-relaxed tabular-nums focus:border-[#0B5FFF] focus:outline-none"
+            className="min-h-[42px] w-full rounded-lg border border-slate-200 px-3.5 py-2 font-mono leading-relaxed tabular-nums focus:border-[#F97316] focus:outline-none"
           />
         </label>
 
         <div className="flex flex-wrap items-center gap-3 pt-2">
           <button
             type="submit"
-            className="min-h-[40px] rounded-lg bg-[#0B5FFF] px-5 py-2 text-xs font-semibold text-white hover:bg-[#084BCC]"
+            className="min-h-[40px] rounded-lg bg-[#F97316] px-5 py-2 text-xs font-semibold text-white hover:bg-[#EA580C]"
           >
             {t(lang, 'အပြင်အဆင် သိမ်းဆည်းမည်', 'Save Settings')}
           </button>
@@ -186,7 +215,7 @@ export function SettingsView({
         </div>
       </form>
 
-      <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-6">
+      <div className="glass-card space-y-4 rounded-2xl p-6">
         <div>
           <h2 className="text-base font-semibold text-slate-900">
             {t(lang, 'ဒေတာအရန်သိမ်းမှု (Backup)', 'Data Backup & Restore')}
@@ -275,6 +304,7 @@ export function SettingsView({
         }}
         onCancel={() => setConfirmReset(false)}
       />
+      </div>
     </div>
   );
 }

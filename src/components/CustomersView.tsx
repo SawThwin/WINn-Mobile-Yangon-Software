@@ -127,7 +127,7 @@ export function CustomersView({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="glass-card flex flex-col gap-3 rounded-2xl p-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="relative flex-1 max-w-sm">
           <Search
             className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400"
@@ -138,20 +138,20 @@ export function CustomersView({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t(lang, 'ဖောက်သည်အမည်၊ ဖုန်း၊ မြို့နယ် ရှာမည်...', 'Search name, phone, township...')}
-            className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-slate-50/70 pr-3 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#0B5FFF] focus:bg-white focus:outline-none"
+            className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-slate-50/70 pr-3 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#F97316] focus:bg-white focus:outline-none"
           />
         </div>
         <button
           type="button"
           onClick={openAdd}
-          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-[#0B5FFF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#084BCC] whitespace-nowrap shrink-0"
+          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-[#F97316] px-4 py-2 text-xs font-semibold text-white hover:bg-[#EA580C] whitespace-nowrap shrink-0"
         >
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
           {t(lang, 'ဖောက်သည်အသစ်', 'Add Customer')}
         </button>
       </div>
 
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+      <div className="glass-card overflow-hidden rounded-2xl">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
@@ -352,7 +352,7 @@ export function CustomersView({
                   type="text"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 focus:border-[#0B5FFF] focus:outline-none"
+                  className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 focus:border-[#F97316] focus:outline-none"
                 />
               </label>
               <label className="flex flex-col gap-1.5">
@@ -361,7 +361,7 @@ export function CustomersView({
                   type="text"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
-                  className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 font-mono focus:border-[#0B5FFF] focus:outline-none"
+                  className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 font-mono focus:border-[#F97316] focus:outline-none"
                 />
               </label>
               <label className="flex flex-col gap-1.5">
@@ -371,7 +371,7 @@ export function CustomersView({
                   value={township}
                   onChange={(e) => setTownship(e.target.value)}
                   placeholder="Sanchaung, Kamayut, Bahan..."
-                  className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 focus:border-[#0B5FFF] focus:outline-none"
+                  className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 focus:border-[#F97316] focus:outline-none"
                 />
               </label>
               <label className="flex flex-col gap-1.5">
@@ -380,7 +380,7 @@ export function CustomersView({
                   type="text"
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 focus:border-[#0B5FFF] focus:outline-none"
+                  className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 focus:border-[#F97316] focus:outline-none"
                 />
               </label>
               {formError && <p className="font-medium text-red-700">{formError}</p>}
@@ -395,7 +395,7 @@ export function CustomersView({
               </button>
               <button
                 type="submit"
-                className="min-h-[38px] rounded-lg bg-[#0B5FFF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#084BCC]"
+                className="min-h-[38px] rounded-lg bg-[#F97316] px-4 py-2 text-xs font-semibold text-white hover:bg-[#EA580C]"
               >
                 {t(lang, 'သိမ်းဆည်းမည်', 'Save')}
               </button>

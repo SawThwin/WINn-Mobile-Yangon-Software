@@ -25,12 +25,12 @@ export function ConfirmDialog({
 
   return (
     <div
-      className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+      className="no-print fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/45 p-4 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
     >
-      <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl">
+      <div className="glass-card w-full max-w-md rounded-2xl p-6 shadow-2xl">
         <div className="flex items-start gap-3">
           {danger && (
             <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-red-50 text-red-700">
@@ -53,7 +53,7 @@ export function ConfirmDialog({
           <button
             type="button"
             onClick={onCancel}
-            className="min-h-[40px] rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B5FFF] whitespace-nowrap shrink-0"
+            className="min-h-[40px] rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F97316] whitespace-nowrap shrink-0"
           >
             {cancelLabel}
           </button>
@@ -63,7 +63,7 @@ export function ConfirmDialog({
             className={`min-h-[40px] rounded-lg px-4 py-2 text-sm font-medium text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 whitespace-nowrap shrink-0 ${
               danger
                 ? 'bg-red-700 hover:bg-red-800 focus-visible:outline-red-700'
-                : 'bg-[#0B5FFF] hover:bg-[#084BCC] focus-visible:outline-[#0B5FFF]'
+                : 'bg-[#F97316] hover:bg-[#EA580C] focus-visible:outline-[#F97316]'
             }`}
           >
             {confirmLabel}

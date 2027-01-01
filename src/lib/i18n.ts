@@ -1,4 +1,11 @@
-import type { Language, ProductCategory, RepairStatus, ViewKey, WarrantyMonths } from '../types/shop';
+import type {
+  ExpenseCategory,
+  Language,
+  ProductCategory,
+  RepairStatus,
+  ViewKey,
+  WarrantyMonths,
+} from '../types/shop';
 
 export const NAV_LABELS: Record<Language, Record<ViewKey, string>> = {
   my: {
@@ -7,6 +14,8 @@ export const NAV_LABELS: Record<Language, Record<ViewKey, string>> = {
     inventory: 'ကုန်ပစ္စည်းစာရင်း',
     sales: 'အရောင်းမှတ်တမ်း',
     repairs: 'ပြုပြင်ရေးဝန်ဆောင်မှု',
+    expenses: 'အထွေထွေကုန်ကျစရိတ်',
+    prices: 'ဈေးနှုန်းပြင်ဆင်မှု',
     customers: 'ဖောက်သည်စာရင်း',
     settings: 'ဆိုင်အပြင်အဆင်',
   },
@@ -16,6 +25,8 @@ export const NAV_LABELS: Record<Language, Record<ViewKey, string>> = {
     inventory: 'Inventory',
     sales: 'Sales History',
     repairs: 'Repairs',
+    expenses: 'Expenses',
+    prices: 'Price Manager',
     customers: 'Customers',
     settings: 'Settings',
   },
@@ -57,6 +68,40 @@ export const REPAIR_STATUS_ORDER: RepairStatus[] = [
   'repairing',
   'ready',
   'delivered',
+];
+
+export const EXPENSE_CATEGORY_LABELS: Record<Language, Record<ExpenseCategory, string>> = {
+  my: {
+    rent: 'ဆိုင်ခန်းငှားရမ်းခ',
+    utilities: 'မီး / ရေ / အင်တာနက်',
+    salary: 'ဝန်ထမ်းလစာ',
+    transport: 'သယ်ယူပို့ဆောင်ခ',
+    supplies: 'ဆိုင်သုံးပစ္စည်း',
+    maintenance: 'ပြင်ဆင်ထိန်းသိမ်းခ',
+    marketing: 'ကြော်ငြာစရိတ်',
+    other: 'အခြားအထွေထွေ',
+  },
+  en: {
+    rent: 'Shop Rent',
+    utilities: 'Electricity & Internet',
+    salary: 'Staff Salary',
+    transport: 'Transport & Delivery',
+    supplies: 'Shop Supplies',
+    maintenance: 'Maintenance',
+    marketing: 'Marketing',
+    other: 'Other',
+  },
+};
+
+export const EXPENSE_CATEGORY_ORDER: ExpenseCategory[] = [
+  'rent',
+  'utilities',
+  'salary',
+  'transport',
+  'supplies',
+  'maintenance',
+  'marketing',
+  'other',
 ];
 
 export function formatWarranty(months: WarrantyMonths, lang: Language): string {

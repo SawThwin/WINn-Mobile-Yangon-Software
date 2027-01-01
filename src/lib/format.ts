@@ -236,6 +236,21 @@ export function toYangonDateKey(iso: string): string {
   return `${year}-${month}-${day}`;
 }
 
+export function toYangonDateTimeInput(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const { year, month, day, hour24, minute } = getDatePartsInYangon(date);
+  return `${year}-${month}-${day}T${hour24}:${minute}`;
+}
+
+export function fromYangonDateTimeInput(value: string, fallbackIso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value.trim());
+  if (!m) return fallbackIso;
+  const candidate = new Date(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:00+06:30`);
+  if (Number.isNaN(candidate.getTime())) return fallbackIso;
+  return candidate.toISOString();
+}
+
 export function isSameDay(isoA: string, dateB: Date): boolean {
   const a = new Date(isoA);
   if (Number.isNaN(a.getTime())) return false;

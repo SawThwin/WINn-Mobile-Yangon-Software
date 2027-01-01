@@ -6,12 +6,40 @@ export type ViewKey =
   | 'inventory'
   | 'sales'
   | 'repairs'
+  | 'expenses'
+  | 'prices'
   | 'customers'
   | 'settings';
 
 export type ProductCategory = 'phone' | 'tablet' | 'accessory';
 
 export type ShopBranch = 'branch1' | 'branch2';
+
+export type ProductBranchScope = ShopBranch | 'both';
+
+export type UserRole = 'owner' | 'staff';
+
+export interface UserAccount {
+  id: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  branch?: ShopBranch;
+  passwordSalt: string;
+  passwordHash: string;
+  active: boolean;
+  createdAt: string;
+  lastLoginAt?: string;
+}
+
+export interface AuthSession {
+  userId: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  branch?: ShopBranch;
+  loggedInAt: string;
+}
 
 export type PaymentMethod = 'cash' | 'kbzpay' | 'wavepay' | 'ayapay' | 'cbpay' | 'mmqr';
 
@@ -47,12 +75,17 @@ export interface Product {
   ram?: string;
   storage: string;
   color: string;
+  imei?: string;
+  imei2?: string;
   costPrice: number;
   sellPrice: number;
   stock: number;
   lowStockThreshold: number;
   defaultWarrantyMonths: WarrantyMonths;
   imageKey: ProductImageKey;
+  branch?: ProductBranchScope;
+  stockInDate?: string;
+  lastSoldAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -112,6 +145,9 @@ export interface SaleInvoice {
   changeAmount: number;
   note: string;
   status: InvoiceStatus;
+  soldByUserId?: string;
+  soldByUsername?: string;
+  soldByName?: string;
 }
 
 export interface RepairTicket {
@@ -145,6 +181,32 @@ export interface Customer {
   createdAt: string;
 }
 
+export type ExpenseCategory =
+  | 'rent'
+  | 'utilities'
+  | 'salary'
+  | 'transport'
+  | 'supplies'
+  | 'maintenance'
+  | 'marketing'
+  | 'other';
+
+export interface ShopExpense {
+  id: string;
+  date: string;
+  branch: ShopBranch;
+  category: ExpenseCategory;
+  title: string;
+  amount: number;
+  paymentMethod: PaymentMethod;
+  note?: string;
+  recordedByUserId?: string;
+  recordedByUsername?: string;
+  recordedByName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ShopSettings {
   shopName: string;
   tagline: string;
@@ -156,13 +218,32 @@ export interface ShopSettings {
   defaultLowStock: number;
 }
 
+export interface PriceChangeEntry {
+  id: string;
+  productId: string;
+  sku: string;
+  productName: string;
+  branch?: ProductBranchScope;
+  oldCostPrice: number;
+  newCostPrice: number;
+  oldSellPrice: number;
+  newSellPrice: number;
+  reason?: string;
+  changedByUserId?: string;
+  changedByName?: string;
+  changedAt: string;
+}
+
 export interface ShopDatabase {
   version: number;
   products: Product[];
   sales: SaleInvoice[];
   repairs: RepairTicket[];
   customers: Customer[];
+  expenses?: ShopExpense[];
+  priceHistory?: PriceChangeEntry[];
   settings: ShopSettings;
+  users?: UserAccount[];
   lastInvoiceSeq?: number;
   lastRepairSeq?: number;
 }

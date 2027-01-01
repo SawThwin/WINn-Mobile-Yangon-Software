@@ -3,6 +3,7 @@ import {
   formatDateOnly,
   formatMMK,
   formatPaymentSummary,
+  formatSpecs,
   formatTimeYangon,
   getBranchAddress,
   getBranchLabel,
@@ -97,7 +98,7 @@ export function DailyReportModal({
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#0B5FFF] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#084BCC] whitespace-nowrap shrink-0"
+              className="btn-orange inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0"
             >
               <Printer className="h-3.5 w-3.5" aria-hidden="true" />
               {t(lang, 'Print / PDF ထုတ်မည်', 'Print / Save PDF')}
@@ -346,7 +347,12 @@ export function DailyReportModal({
                           )}
                         </td>
                         <td className="border border-slate-300 px-2.5 py-1.5 font-mono whitespace-nowrap tabular-nums">
-                          {formatTimeYangon(inv.createdAt, false)}
+                          <div>{formatTimeYangon(inv.createdAt, false)}</div>
+                          {inv.soldByName && (
+                            <div className="font-sans text-[9.5px] font-medium text-slate-600">
+                              {inv.soldByName}
+                            </div>
+                          )}
                         </td>
                         <td className="border border-slate-300 px-2.5 py-1.5">
                           <div className="font-medium text-slate-900">{inv.customerName}</div>
@@ -358,17 +364,40 @@ export function DailyReportModal({
                         </td>
                         <td className="border border-slate-300 px-2.5 py-1.5">
                           <div className="space-y-0.5">
-                            {inv.items.map((item, idx) => (
-                              <div key={`${item.productId}-${idx}`}>
-                                <span className="font-medium">{item.name}</span>
-                                <span className="ml-1 font-mono text-slate-500">×{item.qty}</span>
-                                {(item.imei.trim() || item.imei2?.trim()) && (
-                                  <span className="ml-1 font-mono text-[10px] text-slate-600 tabular-nums">
-                                    [{[item.imei.trim(), item.imei2?.trim()].filter(Boolean).join(' / ')}]
-                                  </span>
-                                )}
-                              </div>
-                            ))}
+                            {inv.items.map((item, idx) => {
+                              const specs = formatSpecs(item.storage, item.ram);
+                              const imei1 = item.imei?.trim() ?? '';
+                              const imei2 = item.imei2?.trim() ?? '';
+                              return (
+                                <div key={`${item.productId}-${idx}`} className="space-y-0.5">
+                                  <div>
+                                    <span className="font-medium">
+                                      {item.brand && !item.name.toLowerCase().includes(item.brand.toLowerCase())
+                                        ? `${item.brand} ${item.name}`
+                                        : item.name}
+                                    </span>
+                                    <span className="ml-1 font-mono text-slate-500">×{item.qty}</span>
+                                  </div>
+                                  {(item.sku || specs) && (
+                                    <div className="font-mono text-[9.5px] text-slate-500 tabular-nums">
+                                      {[item.sku ? `SKU: ${item.sku}` : '', specs]
+                                        .filter(Boolean)
+                                        .join(' · ')}
+                                    </div>
+                                  )}
+                                  {(imei1 || imei2) && (
+                                    <div className="font-mono text-[9.5px] text-slate-600 tabular-nums">
+                                      {[
+                                        imei1 ? `${imei2 ? 'IMEI 1' : 'IMEI'}: ${imei1}` : '',
+                                        imei2 ? `IMEI 2: ${imei2}` : '',
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' · ')}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
                         </td>
                         <td className="border border-slate-300 px-2.5 py-1.5">

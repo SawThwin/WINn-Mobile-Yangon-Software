@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CheckCircle2,
   Minus,
   Plus,
+  ScanBarcode,
   Search,
   ShoppingBag,
   Trash2,
@@ -15,7 +17,7 @@ import {
   getBranchLabel,
   getPaymentMethodLabel,
 } from '../lib/format';
-import { formatWarranty, t } from '../lib/i18n';
+import { CATEGORY_LABELS, formatWarranty, t } from '../lib/i18n';
 import type {
   CartItem,
   Customer,
@@ -28,12 +30,15 @@ import type {
   ShopSettings,
   WarrantyMonths,
 } from '../types/shop';
+import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { ProductImage } from './ProductImage';
 
 interface PosViewProps {
   products: Product[];
   customers: Customer[];
   settings: ShopSettings;
+  lockedBranch?: ShopBranch;
+  currentUserLabel?: string;
   lang: Language;
   nextInvoiceNo: string;
   onCompleteSale: (payload: {
@@ -96,6 +101,8 @@ export function PosView({
   products,
   customers,
   settings,
+  lockedBranch,
+  currentUserLabel,
   lang,
   nextInvoiceNo,
   onCompleteSale,
@@ -104,7 +111,9 @@ export function PosView({
   const [categoryFilter, setCategoryFilter] = useState<CategoryTab>('all');
   const [brandFilter, setBrandFilter] = useState('ALL');
   const [cart, setCart] = useState<CartItem[]>([]);
-  const [branch, setBranch] = useState<ShopBranch>(settings.defaultBranch ?? 'branch1');
+  const [branch, setBranch] = useState<ShopBranch>(
+    lockedBranch ?? settings.defaultBranch ?? 'branch1',
+  );
   const [nowIso, setNowIso] = useState(() => new Date().toISOString());
   const [discountInput, setDiscountInput] = useState('0');
   const [paymentRows, setPaymentRows] = useState<PaymentRow[]>([
@@ -114,13 +123,97 @@ export function PosView({
   const [customerPhone, setCustomerPhone] = useState('');
   const [note, setNote] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scanFeedback, setScanFeedback] = useState<{
+    type: 'success' | 'error';
+    code: string;
+    message: string;
+    product?: Product;
+  } | null>(null);
+  const scanTimerRef = useRef<number | null>(null);
+
+  const showScanFeedback = useCallback(
+    (feedback: {
+      type: 'success' | 'error';
+      code: string;
+      message: string;
+      product?: Product;
+    }) => {
+      setScanFeedback(feedback);
+      if (scanTimerRef.current !== null) {
+        window.clearTimeout(scanTimerRef.current);
+      }
+      scanTimerRef.current = window.setTimeout(() => {
+        setScanFeedback(null);
+      }, 4200);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (lockedBranch) {
+      setBranch(lockedBranch);
+    }
+  }, [lockedBranch]);
 
   useEffect(() => {
     const id = window.setInterval(() => {
       setNowIso(new Date().toISOString());
     }, 1000);
-    return () => window.clearInterval(id);
+    return () => {
+      window.clearInterval(id);
+      if (scanTimerRef.current !== null) {
+        window.clearTimeout(scanTimerRef.current);
+      }
+    };
   }, []);
+
+  // Keep open cart items synced with latest Owner-updated prices across all branches
+  useEffect(() => {
+    if (cart.length === 0) return;
+    const byId = new Map(products.map((p) => [p.id, p]));
+    let priceUpdatedCount = 0;
+    let changed = false;
+    const nextCart = cart.map((item) => {
+      const latest = byId.get(item.productId);
+      if (!latest) return item;
+      const priceChanged =
+        latest.sellPrice !== item.unitPrice || latest.costPrice !== item.costPrice;
+      const metaChanged =
+        latest.name !== item.name ||
+        latest.sku !== item.sku ||
+        latest.brand !== item.brand ||
+        (latest.ram ?? '') !== (item.ram ?? '') ||
+        latest.storage !== item.storage ||
+        latest.color !== item.color;
+      if (!priceChanged && !metaChanged) return item;
+      changed = true;
+      if (priceChanged) priceUpdatedCount += 1;
+      return {
+        ...item,
+        name: latest.name,
+        sku: latest.sku,
+        brand: latest.brand,
+        ram: latest.ram ?? '',
+        storage: latest.storage,
+        color: latest.color,
+        unitPrice: latest.sellPrice,
+        costPrice: latest.costPrice,
+      };
+    });
+    if (changed) {
+      setCart(nextCart);
+      if (priceUpdatedCount > 0) {
+        setErrorMsg(
+          t(
+            lang,
+            `Owner မှ ဈေးနှုန်းပြင်ဆင်ထားသဖြင့် ဘောင်ချာထဲရှိ ပစ္စည်း ${priceUpdatedCount} မျိုး၏ ဈေးကို အလိုလျှောက် update လုပ်ပြီးပါပြီ။`,
+            `Updated prices for ${priceUpdatedCount} cart item(s) to match latest Owner pricing.`,
+          ),
+        );
+      }
+    }
+  }, [products, cart, lang]);
 
   const categoryCounts = useMemo(() => {
     let phones = 0;
@@ -142,6 +235,20 @@ export function PosView({
     return ['ALL', ...unique];
   }, [categoryProducts]);
 
+  const exactSkuMatch = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return null;
+    return (
+      products.find((p) => p.sku.trim().toLowerCase() === q) ??
+      products.find(
+        (p) =>
+          (p.imei && p.imei.trim().toLowerCase() === q) ||
+          (p.imei2 && p.imei2.trim().toLowerCase() === q),
+      ) ??
+      null
+    );
+  }, [products, search]);
+
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
     return categoryProducts.filter((p) => {
@@ -153,7 +260,9 @@ export function PosView({
         p.sku.toLowerCase().includes(q) ||
         (p.ram ?? '').toLowerCase().includes(q) ||
         p.storage.toLowerCase().includes(q) ||
-        p.color.toLowerCase().includes(q)
+        p.color.toLowerCase().includes(q) ||
+        (p.imei ?? '').toLowerCase().includes(q) ||
+        (p.imei2 ?? '').toLowerCase().includes(q)
       );
     });
   }, [categoryProducts, search, brandFilter]);
@@ -239,50 +348,202 @@ export function PosView({
   const getProductQtyInCart = (productId: string) =>
     cart.find((c) => c.productId === productId)?.qty ?? 0;
 
-  const addToCart = (product: Product) => {
-    setErrorMsg('');
-    if (product.stock <= 0) {
-      setErrorMsg(t(lang, 'လက်ကျန်ကုန်နေပါသည်။', 'This item is out of stock.'));
-      return;
-    }
-    setCart((prev) => {
-      const existing = prev.find((c) => c.productId === product.id);
-      if (existing) {
-        if (existing.qty >= product.stock) {
-          setErrorMsg(
-            t(
-              lang,
-              `လက်ကျန် ${product.stock} ခုသာ ရှိပါသည်။`,
-              `Only ${product.stock} left in stock.`,
-            ),
-          );
-          return prev;
-        }
-        return prev.map((c) =>
-          c.productId === product.id ? { ...c, qty: c.qty + 1 } : c,
-        );
+  const addToCart = useCallback(
+    (product: Product) => {
+      setErrorMsg('');
+      if (product.stock <= 0) {
+        setErrorMsg(t(lang, 'လက်ကျန်ကုန်နေပါသည်။', 'This item is out of stock.'));
+        return;
       }
-      return [
-        ...prev,
-        {
-          productId: product.id,
-          sku: product.sku,
-          brand: product.brand,
-          name: product.name,
-          category: product.category,
-          ram: product.ram ?? '',
-          storage: product.storage,
-          color: product.color,
-          unitPrice: product.sellPrice,
-          costPrice: product.costPrice,
-          qty: 1,
-          imei: '',
-          imei2: '',
-          warrantyMonths: product.defaultWarrantyMonths,
-        },
-      ];
-    });
-  };
+      setCart((prev) => {
+        const existing = prev.find((c) => c.productId === product.id);
+        if (existing) {
+          if (existing.qty >= product.stock) {
+            setErrorMsg(
+              t(
+                lang,
+                `လက်ကျန် ${product.stock} ခုသာ ရှိပါသည်။`,
+                `Only ${product.stock} left in stock.`,
+              ),
+            );
+            return prev;
+          }
+          return prev.map((c) =>
+            c.productId === product.id
+              ? {
+                  ...c,
+                  qty: c.qty + 1,
+                  unitPrice: product.sellPrice,
+                  costPrice: product.costPrice,
+                }
+              : c,
+          );
+        }
+        return [
+          ...prev,
+          {
+            productId: product.id,
+            sku: product.sku,
+            brand: product.brand,
+            name: product.name,
+            category: product.category,
+            ram: product.ram ?? '',
+            storage: product.storage,
+            color: product.color,
+            unitPrice: product.sellPrice,
+            costPrice: product.costPrice,
+            qty: 1,
+            imei: product.imei?.trim() ?? '',
+            imei2: product.imei2?.trim() ?? '',
+            warrantyMonths: product.defaultWarrantyMonths,
+          },
+        ];
+      });
+    },
+    [lang],
+  );
+
+  const playScanBeep = useCallback(() => {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = 1150;
+      gain.gain.value = 0.06;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.09);
+      window.setTimeout(() => {
+        void ctx.close().catch(() => {});
+      }, 180);
+    } catch {
+      // Ignore audio errors if blocked
+    }
+  }, []);
+
+  const handleBarcodeScan = useCallback(
+    (rawCode: string) => {
+      const clean = rawCode.trim();
+      if (!clean) return;
+      const q = clean.toLowerCase();
+      const compact = q.replace(/[^a-z0-9]/g, '');
+
+      const matched =
+        products.find((p) => p.sku.trim().toLowerCase() === q) ??
+        products.find(
+          (p) =>
+            (p.imei && p.imei.trim().toLowerCase() === q) ||
+            (p.imei2 && p.imei2.trim().toLowerCase() === q),
+        ) ??
+        (compact
+          ? products.find(
+              (p) => p.sku.trim().toLowerCase().replace(/[^a-z0-9]/g, '') === compact,
+            )
+          : undefined) ??
+        (() => {
+          const partial = products.filter(
+            (p) =>
+              p.sku.toLowerCase().includes(q) ||
+              (p.imei && p.imei.toLowerCase().includes(q)) ||
+              (p.imei2 && p.imei2.toLowerCase().includes(q)),
+          );
+          return partial.length === 1 ? partial[0] : null;
+        })();
+
+      if (!matched) {
+        showScanFeedback({
+          type: 'error',
+          code: clean,
+          message: t(
+            lang,
+            `Barcode / SKU "${clean}" နှင့် ကိုက်ညီသော ကုန်ပစ္စည်း မတွေ့ပါ။`,
+            `No product matched barcode / SKU "${clean}".`,
+          ),
+        });
+        return;
+      }
+
+      if (matched.stock <= 0) {
+        setSearch(matched.sku);
+        showScanFeedback({
+          type: 'error',
+          code: clean,
+          product: matched,
+          message: t(
+            lang,
+            `${matched.brand} ${matched.name} (${matched.sku}) လက်ကျန်ကုန်နေပါသည်။`,
+            `${matched.brand} ${matched.name} (${matched.sku}) is out of stock.`,
+          ),
+        });
+        return;
+      }
+
+      playScanBeep();
+      addToCart(matched);
+      setSearch('');
+      showScanFeedback({
+        type: 'success',
+        code: clean,
+        product: matched,
+        message: t(
+          lang,
+          `Scan အောင်မြင်သည် — ${matched.brand} ${matched.name} ကို ဘောင်ချာထဲ ထည့်ပြီးပါပြီ။`,
+          `Matched & added ${matched.brand} ${matched.name} to order.`,
+        ),
+      });
+    },
+    [products, lang, addToCart, playScanBeep, showScanFeedback],
+  );
+
+  // Support USB / Bluetooth handheld HID barcode scanners anywhere on POS screen
+  useEffect(() => {
+    if (scannerOpen) return;
+    let buffer = '';
+    let lastKeyTime = 0;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const active = document.activeElement;
+      const isFormField =
+        active instanceof HTMLInputElement ||
+        active instanceof HTMLTextAreaElement ||
+        active instanceof HTMLSelectElement ||
+        (active instanceof HTMLElement && active.isContentEditable);
+      if (isFormField) return;
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+
+      const now = Date.now();
+      if (now - lastKeyTime > 85) {
+        buffer = '';
+      }
+      lastKeyTime = now;
+
+      if (e.key === 'Enter') {
+        if (buffer.trim().length >= 3) {
+          e.preventDefault();
+          const scanned = buffer.trim();
+          buffer = '';
+          handleBarcodeScan(scanned);
+        } else {
+          buffer = '';
+        }
+        return;
+      }
+
+      if (e.key.length === 1) {
+        buffer += e.key;
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [scannerOpen, handleBarcodeScan]);
 
   const updateCartQty = (productId: string, delta: number) => {
     setErrorMsg('');
@@ -370,7 +631,7 @@ export function PosView({
 
     onCompleteSale({
       items: cart,
-      branch,
+      branch: lockedBranch ?? branch,
       customerId: matchedCustomer ? matchedCustomer.id : null,
       customerName: cleanName || matchedCustomer?.name || 'Walk-in Customer',
       customerPhone: cleanPhone || matchedCustomer?.phone || '',
@@ -395,24 +656,159 @@ export function PosView({
     <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
       {/* Left: Product catalog */}
       <div className="space-y-4 xl:col-span-7 2xl:col-span-8">
-        <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4">
-          <div className="relative">
-            <Search
-              className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400"
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={t(
-                lang,
-                'ဖုန်းမော်ဒယ်၊ Brand သို့မဟုတ် SKU ဖြင့် ရှာမည်...',
-                'Search phone model, brand, or SKU...',
-              )}
-              className="min-h-[42px] w-full rounded-lg border border-slate-200 bg-slate-50/70 pr-4 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0B5FFF] focus:bg-white focus:outline-none"
-            />
+        <div className="glass-card flex flex-col gap-3 rounded-2xl p-4">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <div className="relative flex-1">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (exactSkuMatch) {
+                      handleBarcodeScan(search);
+                    } else if (filteredProducts.length === 1) {
+                      addToCart(filteredProducts[0]);
+                      setSearch('');
+                    } else if (search.trim()) {
+                      handleBarcodeScan(search);
+                    }
+                  }
+                }}
+                placeholder={t(
+                  lang,
+                  'SKU Barcode Scan / ရိုက်ပါ၊ IMEI သို့ မော်ဒယ် ရှာမည်...',
+                  'Scan/type SKU barcode, IMEI, model, or brand...',
+                )}
+                className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-white/75 pr-4 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#F97316] focus:bg-white focus:outline-none"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setScannerOpen(true)}
+              className="btn-orange inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 rounded-xl px-4 text-xs font-semibold whitespace-nowrap"
+            >
+              <ScanBarcode className="h-4 w-4" aria-hidden="true" />
+              {t(lang, 'Barcode Scan', 'Scan Barcode')}
+            </button>
           </div>
+
+          {scanFeedback && (
+            <div
+              role="status"
+              className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs ${
+                scanFeedback.type === 'success'
+                  ? 'border-emerald-200 bg-emerald-50/90 text-emerald-900'
+                  : 'border-red-200 bg-red-50/90 text-red-800'
+              }`}
+            >
+              {scanFeedback.type === 'success' ? (
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
+              ) : (
+                <ScanBarcode className="mt-0.5 h-4 w-4 shrink-0 text-red-600" aria-hidden="true" />
+              )}
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="font-semibold">{scanFeedback.message}</p>
+                {scanFeedback.product && (
+                  <p className="font-mono text-[11px] opacity-85 tabular-nums">
+                    {[
+                      `SKU: ${scanFeedback.product.sku}`,
+                      formatSpecs(scanFeedback.product.storage, scanFeedback.product.ram),
+                      scanFeedback.product.imei?.trim()
+                        ? `IMEI 1: ${scanFeedback.product.imei.trim()}`
+                        : '',
+                      scanFeedback.product.imei2?.trim()
+                        ? `IMEI 2: ${scanFeedback.product.imei2.trim()}`
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {exactSkuMatch && (
+            <div className="rounded-xl border border-orange-300/80 bg-orange-50/75 p-3.5 text-xs">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-[11px] font-bold text-orange-700 tabular-nums">
+                      {exactSkuMatch.sku}
+                    </span>
+                    <span className="text-[11px] text-zinc-500">
+                      · {CATEGORY_LABELS[lang][exactSkuMatch.category]}
+                    </span>
+                    <span className="text-sm font-bold text-zinc-900">
+                      {exactSkuMatch.brand} {exactSkuMatch.name}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-zinc-700">
+                    <span>
+                      {t(lang, 'RAM / ROM', 'RAM / ROM')}:{' '}
+                      <span className="font-mono font-semibold text-zinc-900">
+                        {formatSpecs(exactSkuMatch.storage, exactSkuMatch.ram) || '—'}
+                      </span>
+                    </span>
+                    {exactSkuMatch.color && (
+                      <span>
+                        {t(lang, 'အရောင်', 'Color')}:{' '}
+                        <span className="font-medium text-zinc-900">{exactSkuMatch.color}</span>
+                      </span>
+                    )}
+                    <span className="font-mono font-semibold text-zinc-900 tabular-nums">
+                      {formatMMK(exactSkuMatch.sellPrice)}
+                    </span>
+                    <span
+                      className={`font-mono tabular-nums ${
+                        exactSkuMatch.stock <= 0
+                          ? 'font-semibold text-red-700'
+                          : 'text-emerald-700'
+                      }`}
+                    >
+                      {exactSkuMatch.stock <= 0
+                        ? t(lang, 'ကုန်ပြီ', 'Out of stock')
+                        : `${exactSkuMatch.stock} ${t(lang, 'ခုရှိ', 'in stock')}`}
+                    </span>
+                  </div>
+                  {exactSkuMatch.category !== 'accessory' && (
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 pt-0.5 font-mono text-[11px] text-zinc-800 tabular-nums">
+                      <span>
+                        <span className="text-zinc-500">IMEI 1: </span>
+                        <span className="font-semibold">
+                          {exactSkuMatch.imei?.trim() || '—'}
+                        </span>
+                      </span>
+                      <span>
+                        <span className="text-zinc-500">IMEI 2: </span>
+                        <span className="font-semibold">
+                          {exactSkuMatch.imei2?.trim() || '—'}
+                        </span>
+                      </span>
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={exactSkuMatch.stock <= 0}
+                  onClick={() => {
+                    addToCart(exactSkuMatch);
+                    setSearch('');
+                  }}
+                  className="btn-orange inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-xl px-4 text-xs font-semibold disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  {t(lang, 'ဘောင်ချာထဲထည့်မည်', 'Add to Order')}
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="flex items-center gap-1 border-b border-slate-100" role="tablist" aria-label={t(lang, 'ကုန်ပစ္စည်း အမျိုးအစား', 'Product categories')}>
             {(
@@ -435,16 +831,16 @@ export function PosView({
                   }}
                   className={`relative inline-flex min-h-[38px] items-center gap-1.5 px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                     active
-                      ? 'text-[#0B5FFF]'
+                      ? 'text-[#F97316]'
                       : 'text-slate-500 hover:text-slate-800'
                   }`}
                 >
                   <span>{label}</span>
-                  <span className={`font-mono text-[11px] tabular-nums ${active ? 'text-[#0B5FFF]' : 'text-slate-400'}`}>
+                  <span className={`font-mono text-[11px] tabular-nums ${active ? 'text-[#F97316]' : 'text-slate-400'}`}>
                     {count}
                   </span>
                   {active && (
-                    <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-t bg-[#0B5FFF]" aria-hidden="true" />
+                    <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-t bg-[#F97316]" aria-hidden="true" />
                   )}
                 </button>
               );
@@ -486,7 +882,7 @@ export function PosView({
                   outOfStock
                     ? 'cursor-not-allowed border-slate-200 opacity-55'
                     : inCart > 0
-                      ? 'border-[#0B5FFF] ring-1 ring-[#0B5FFF]/20'
+                      ? 'border-[#F97316] ring-1 ring-[#F97316]/20'
                       : 'border-slate-200 hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-sm'
                 }`}
               >
@@ -519,14 +915,31 @@ export function PosView({
                     {product.name}
                   </h3>
                   <p className="mt-0.5 truncate text-xs text-slate-500">
-                    {formatSpecs(product.storage, product.ram)} · {product.color}
+                    {[
+                      product.sku,
+                      formatSpecs(product.storage, product.ram),
+                      product.color,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
                   </p>
+                  {product.category !== 'accessory' &&
+                    (product.imei?.trim() || product.imei2?.trim()) && (
+                      <div className="mt-1 space-y-0.5 font-mono text-[10.5px] leading-tight text-slate-600 tabular-nums">
+                        {product.imei?.trim() && (
+                          <p className="truncate">IMEI 1: {product.imei.trim()}</p>
+                        )}
+                        {product.imei2?.trim() && (
+                          <p className="truncate">IMEI 2: {product.imei2.trim()}</p>
+                        )}
+                      </div>
+                    )}
                   <div className="mt-auto flex items-center justify-between gap-2 pt-3">
                     <span className="font-mono text-sm font-semibold text-slate-900 tabular-nums">
                       {formatMMK(product.sellPrice)}
                     </span>
                     {inCart > 0 && (
-                      <span className="font-mono text-xs font-semibold text-[#0B5FFF] tabular-nums">
+                      <span className="font-mono text-xs font-semibold text-[#F97316] tabular-nums">
                         ×{inCart} {t(lang, 'ထည့်ပြီး', 'added')}
                       </span>
                     )}
@@ -545,7 +958,7 @@ export function PosView({
 
       {/* Right: Checkout panel */}
       <div className="xl:col-span-5 2xl:col-span-4">
-        <div className="sticky top-20 flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <div className="glass-card sticky top-20 flex flex-col overflow-hidden rounded-2xl">
           <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-5 py-3.5">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
@@ -640,7 +1053,7 @@ export function PosView({
                             updateCartItem(item.productId, { imei: e.target.value })
                           }
                           placeholder={t(lang, 'IMEI 1 (ထည့်နိုင်)', 'IMEI 1 (optional)')}
-                          className="min-h-[34px] rounded-md border border-slate-200 bg-slate-50/70 px-2.5 font-mono text-[11px] text-slate-800 placeholder:text-slate-400 focus:border-[#0B5FFF] focus:bg-white focus:outline-none tabular-nums"
+                          className="min-h-[34px] rounded-md border border-slate-200 bg-slate-50/70 px-2.5 font-mono text-[11px] text-slate-800 placeholder:text-slate-400 focus:border-[#F97316] focus:bg-white focus:outline-none tabular-nums"
                         />
                         <input
                           type="text"
@@ -649,7 +1062,7 @@ export function PosView({
                             updateCartItem(item.productId, { imei2: e.target.value })
                           }
                           placeholder={t(lang, 'IMEI 2 (ထည့်နိုင်)', 'IMEI 2 (optional)')}
-                          className="min-h-[34px] rounded-md border border-slate-200 bg-slate-50/70 px-2.5 font-mono text-[11px] text-slate-800 placeholder:text-slate-400 focus:border-[#0B5FFF] focus:bg-white focus:outline-none tabular-nums"
+                          className="min-h-[34px] rounded-md border border-slate-200 bg-slate-50/70 px-2.5 font-mono text-[11px] text-slate-800 placeholder:text-slate-400 focus:border-[#F97316] focus:bg-white focus:outline-none tabular-nums"
                         />
                       </div>
                     )}
@@ -661,7 +1074,7 @@ export function PosView({
                         })
                       }
                       aria-label={t(lang, 'အာမခံကာလ', 'Warranty period')}
-                      className="min-h-[34px] w-full rounded-md border border-slate-200 bg-slate-50/70 px-2.5 text-[11px] text-slate-800 focus:border-[#0B5FFF] focus:bg-white focus:outline-none"
+                      className="min-h-[34px] w-full rounded-md border border-slate-200 bg-slate-50/70 px-2.5 text-[11px] text-slate-800 focus:border-[#F97316] focus:bg-white focus:outline-none"
                     >
                       {WARRANTY_OPTIONS.map((m) => (
                         <option key={m} value={m}>
@@ -686,25 +1099,38 @@ export function PosView({
                   {formatDateOnly(nowIso)} · {formatTimeYangon(nowIso, true)}
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {(['branch1', 'branch2'] as ShopBranch[]).map((b) => {
-                  const active = branch === b;
-                  return (
-                    <button
-                      key={b}
-                      type="button"
-                      onClick={() => setBranch(b)}
-                      className={`min-h-[36px] rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                        active
-                          ? 'border-[#0B5FFF] bg-[#EEF4FF] text-[#0B5FFF]'
-                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                      }`}
-                    >
-                      {getBranchLabel(b, lang)}
-                    </button>
-                  );
-                })}
-              </div>
+              {lockedBranch ? (
+                <div className="flex items-center justify-between rounded-lg border border-orange-200 bg-orange-50/75 px-3 py-2 text-xs">
+                  <span className="font-semibold text-orange-800">
+                    {getBranchLabel(lockedBranch, lang)}
+                  </span>
+                  {currentUserLabel && (
+                    <span className="truncate pl-2 text-[11px] font-medium text-orange-700">
+                      {currentUserLabel}
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(['branch1', 'branch2'] as ShopBranch[]).map((b) => {
+                    const active = branch === b;
+                    return (
+                      <button
+                        key={b}
+                        type="button"
+                        onClick={() => setBranch(b)}
+                        className={`min-h-[36px] rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                          active
+                            ? 'border-[#F97316] bg-[#FFF7ED] text-[#F97316]'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        {getBranchLabel(b, lang)}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Customer name & phone */}
@@ -719,7 +1145,7 @@ export function PosView({
                   value={customerName}
                   onChange={(e) => handleCustomerNameChange(e.target.value)}
                   placeholder={t(lang, 'Walk-in ဖောက်သည်', 'Walk-in Customer')}
-                  className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#0B5FFF] focus:outline-none"
+                  className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#F97316] focus:outline-none"
                 />
                 <datalist id="winn-customer-names">
                   {customers.map((c) => (
@@ -736,7 +1162,7 @@ export function PosView({
                   value={customerPhone}
                   onChange={(e) => setCustomerPhone(e.target.value)}
                   placeholder="09-..."
-                  className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#0B5FFF] focus:outline-none tabular-nums"
+                  className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#F97316] focus:outline-none tabular-nums"
                 />
               </label>
             </div>
@@ -751,7 +1177,7 @@ export function PosView({
                   <button
                     type="button"
                     onClick={handleAddPaymentRow}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0B5FFF] hover:underline whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#F97316] hover:underline whitespace-nowrap shrink-0"
                   >
                     <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                     {t(lang, 'ထပ်ထည့်မည်', 'Add method')}
@@ -774,7 +1200,7 @@ export function PosView({
                         `ငွေပေးချေမှု အမျိုးအစား ${idx + 1}`,
                         `Payment method ${idx + 1}`,
                       )}
-                      className="min-h-[36px] w-[112px] shrink-0 rounded-md border border-slate-200 bg-white px-2 text-xs font-medium text-slate-800 focus:border-[#0B5FFF] focus:outline-none"
+                      className="min-h-[36px] w-[112px] shrink-0 rounded-md border border-slate-200 bg-white px-2 text-xs font-medium text-slate-800 focus:border-[#F97316] focus:outline-none"
                     >
                       {PAYMENT_METHODS.map((method) => (
                         <option key={method} value={method}>
@@ -798,7 +1224,7 @@ export function PosView({
                         `ပေးချေငွေ ${idx + 1} (Ks)`,
                         `Payment amount ${idx + 1} (Ks)`,
                       )}
-                      className="min-h-[36px] min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-2.5 text-right font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#0B5FFF] focus:outline-none tabular-nums"
+                      className="min-h-[36px] min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-2.5 text-right font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#F97316] focus:outline-none tabular-nums"
                     />
                     {(paymentRows.length > 1 || hasExplicitAmounts) &&
                       settlement.remaining > 0 &&
@@ -806,7 +1232,7 @@ export function PosView({
                         <button
                           type="button"
                           onClick={() => handleFillRemaining(row.id)}
-                          className="min-h-[36px] shrink-0 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-medium text-[#0B5FFF] transition-colors hover:bg-[#EEF4FF] whitespace-nowrap"
+                          className="min-h-[36px] shrink-0 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-medium text-[#F97316] transition-colors hover:bg-[#FFF7ED] whitespace-nowrap"
                           title={t(lang, 'ကျန်ငွေအပြည့်ဖြည့်မည်', 'Fill remaining balance')}
                         >
                           {t(lang, 'ကျန်ငွေ', 'Fill')}
@@ -853,7 +1279,7 @@ export function PosView({
                   min={0}
                   value={discountInput}
                   onChange={(e) => setDiscountInput(e.target.value)}
-                  className="min-h-[34px] w-32 rounded-md border border-slate-200 bg-white px-2.5 text-right font-mono text-xs text-slate-900 focus:border-[#0B5FFF] focus:outline-none tabular-nums"
+                  className="min-h-[34px] w-32 rounded-md border border-slate-200 bg-white px-2.5 text-right font-mono text-xs text-slate-900 focus:border-[#F97316] focus:outline-none tabular-nums"
                 />
               </div>
               <input
@@ -861,7 +1287,7 @@ export function PosView({
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 placeholder={t(lang, 'ဘောင်ချာမှတ်ချက် (ထည့်နိုင်)', 'Invoice note (optional)')}
-                className="min-h-[34px] w-full rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#0B5FFF] focus:outline-none"
+                className="min-h-[34px] w-full rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#F97316] focus:outline-none"
               />
               <div className="flex items-center justify-between border-t border-slate-200 pt-2.5 text-sm font-bold text-slate-900">
                 <span>{t(lang, 'ကျသင့်ငွေ', 'Total')}</span>
@@ -918,13 +1344,23 @@ export function PosView({
             <button
               type="button"
               onClick={handleCheckout}
-              className="min-h-[44px] w-full rounded-lg bg-[#0B5FFF] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#084BCC] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B5FFF]"
+              className="min-h-[44px] w-full rounded-lg bg-[#F97316] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#EA580C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F97316]"
             >
               {t(lang, 'အရောင်းပြီးစီးပြီး ဘောင်ချာထုတ်မည်', 'Complete Sale & Print Receipt')}
             </button>
           </div>
         </div>
       </div>
+
+      <BarcodeScannerModal
+        open={scannerOpen}
+        lang={lang}
+        onDetected={(code) => {
+          setScannerOpen(false);
+          handleBarcodeScan(code);
+        }}
+        onClose={() => setScannerOpen(false)}
+      />
     </div>
   );
 }

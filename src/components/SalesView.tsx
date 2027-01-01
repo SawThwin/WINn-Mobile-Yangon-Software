@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Pencil,
   Printer,
   RotateCcw,
   Search,
@@ -35,14 +36,19 @@ import type {
 } from '../types/shop';
 import { ConfirmDialog } from './ConfirmDialog';
 import { DailyReportModal, type DailyReportSummary } from './DailyReportModal';
+import { SaleInvoiceEditModal } from './SaleInvoiceEditModal';
 
 interface SalesViewProps {
   sales: SaleInvoice[];
   products: Product[];
   settings: ShopSettings;
+  canVoid?: boolean;
+  canEdit?: boolean;
+  lockedBranch?: ShopBranch;
   lang: Language;
   onViewReceipt: (invoice: SaleInvoice) => void;
   onVoidInvoice: (invoiceId: string) => void;
+  onUpdateInvoice?: (invoice: SaleInvoice) => void;
 }
 
 function safeQty(value: number): number {
@@ -121,9 +127,13 @@ export function SalesView({
   sales,
   products,
   settings,
+  canVoid = true,
+  canEdit = false,
+  lockedBranch,
   lang,
   onViewReceipt,
   onVoidInvoice,
+  onUpdateInvoice,
 }: SalesViewProps) {
   const productMap = useMemo(() => {
     const map = new Map<string, Product>();
@@ -132,7 +142,7 @@ export function SalesView({
   }, [products]);
   const todayKey = toYangonDateKey(new Date().toISOString());
   const [reportDate, setReportDate] = useState(todayKey);
-  const [reportBranch, setReportBranch] = useState<'all' | ShopBranch>('all');
+  const [reportBranch, setReportBranch] = useState<'all' | ShopBranch>(lockedBranch ?? 'all');
   const [dailyReportOpen, setDailyReportOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'byDay' | 'invoices'>('byDay');
   const [expandedDates, setExpandedDates] = useState<Set<string>>(() => {
@@ -154,6 +164,7 @@ export function SalesView({
   const [paymentFilter, setPaymentFilter] = useState<'all' | PaymentMethod>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'completed' | 'voided'>('all');
   const [pendingVoid, setPendingVoid] = useState<SaleInvoice | null>(null);
+  const [editingInvoice, setEditingInvoice] = useState<SaleInvoice | null>(null);
 
   const toggleExpandedDate = (dateKey: string) => {
     setExpandedDates((prev) => {
@@ -350,6 +361,7 @@ export function SalesView({
     const headers = [
       'Invoice No',
       'Branch',
+      'Cashier',
       'Date',
       'Time (MMT)',
       'Customer',
@@ -395,6 +407,9 @@ export function SalesView({
       return [
         inv.invoiceNo,
         getBranchLabel(inv.branch, 'en'),
+        inv.soldByName
+          ? `${inv.soldByName}${inv.soldByUsername ? ` (@${inv.soldByUsername})` : ''}`
+          : '',
         formatDateOnly(inv.createdAt),
         formatTimeYangon(inv.createdAt, true),
         inv.customerName,
@@ -463,6 +478,11 @@ export function SalesView({
           {inv.branch && (
             <div className="mt-0.5 text-[10px] text-slate-500">
               {getBranchLabel(inv.branch, lang)}
+            </div>
+          )}
+          {inv.soldByName && (
+            <div className="mt-0.5 text-[10px] font-medium text-orange-700">
+              {inv.soldByName}
             </div>
           )}
         </td>
@@ -559,7 +579,18 @@ export function SalesView({
             >
               <Printer className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
-            {inv.status === 'completed' && (
+            {canEdit && onUpdateInvoice && (
+              <button
+                type="button"
+                onClick={() => setEditingInvoice(inv)}
+                title={t(lang, 'ဘောင်ချာပြင်ဆင်မည်', 'Edit Invoice')}
+                aria-label={t(lang, 'ဘောင်ချာပြင်ဆင်မည်', 'Edit Invoice')}
+                className="flex h-8 w-8 items-center justify-center rounded-md text-slate-500 hover:bg-orange-50 hover:text-orange-700"
+              >
+                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+            {canVoid && inv.status === 'completed' && (
               <button
                 type="button"
                 onClick={() => setPendingVoid(inv)}
@@ -579,10 +610,10 @@ export function SalesView({
     <>
     <div className={dailyReportOpen ? 'no-print space-y-5' : 'space-y-5'}>
       {/* Daily Sales Summary Card */}
-      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+      <section className="glass-card overflow-hidden rounded-2xl">
         <div className="flex flex-col gap-3 px-5 py-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#EEF4FF] text-[#0B5FFF]">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-orange-500 to-orange-600 text-white shadow-[0_8px_16px_-6px_rgba(234,88,12,0.55)]">
               <Calendar className="h-4 w-4" aria-hidden="true" />
             </div>
             <div>
@@ -616,7 +647,7 @@ export function SalesView({
                   if (e.target.value) setReportDate(e.target.value);
                 }}
                 aria-label={t(lang, 'အစီရင်ခံစာ ရက်စွဲ', 'Report date')}
-                className="min-h-[36px] border-x border-slate-200 bg-white px-2.5 font-mono text-xs text-slate-800 focus:border-[#0B5FFF] focus:outline-none tabular-nums"
+                className="min-h-[36px] border-x border-slate-200 bg-white px-2.5 font-mono text-xs text-slate-800 focus:border-[#F97316] focus:outline-none tabular-nums"
               />
               <button
                 type="button"
@@ -637,20 +668,26 @@ export function SalesView({
                 {t(lang, 'ယနေ့', 'Today')}
               </button>
             )}
-            <select
-              value={reportBranch}
-              onChange={(e) => setReportBranch(e.target.value as 'all' | ShopBranch)}
-              aria-label={t(lang, 'ဆိုင်ခွဲရွေးမည်', 'Report branch filter')}
-              className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700 focus:border-[#0B5FFF] focus:outline-none"
-            >
-              <option value="all">{t(lang, 'ဆိုင်ခွဲအားလုံး', 'All Branches')}</option>
-              <option value="branch1">{getBranchLabel('branch1', lang)}</option>
-              <option value="branch2">{getBranchLabel('branch2', lang)}</option>
-            </select>
+            {lockedBranch ? (
+              <span className="inline-flex min-h-[36px] items-center rounded-lg border border-orange-200 bg-orange-50/75 px-3 text-xs font-semibold text-orange-800 whitespace-nowrap shrink-0">
+                {getBranchLabel(lockedBranch, lang)}
+              </span>
+            ) : (
+              <select
+                value={reportBranch}
+                onChange={(e) => setReportBranch(e.target.value as 'all' | ShopBranch)}
+                aria-label={t(lang, 'ဆိုင်ခွဲရွေးမည်', 'Report branch filter')}
+                className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700 focus:border-[#F97316] focus:outline-none"
+              >
+                <option value="all">{t(lang, 'ဆိုင်ခွဲအားလုံး', 'All Branches')}</option>
+                <option value="branch1">{getBranchLabel('branch1', lang)}</option>
+                <option value="branch2">{getBranchLabel('branch2', lang)}</option>
+              </select>
+            )}
             <button
               type="button"
               onClick={() => setDailyReportOpen(true)}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#0B5FFF] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#084BCC] whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#F97316] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#EA580C] whitespace-nowrap shrink-0"
             >
               <Printer className="h-3.5 w-3.5" aria-hidden="true" />
               {t(lang, 'နေ့စဉ်အစီရင်ခံစာ', 'Daily Report')}
@@ -743,7 +780,7 @@ export function SalesView({
         </div>
       </section>
 
-      <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 lg:flex-row lg:items-center lg:justify-between">
+      <div className="glass-card flex flex-col gap-3 rounded-2xl p-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-1 flex-wrap items-center gap-2.5">
           <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1 shrink-0">
             <button
@@ -790,7 +827,7 @@ export function SalesView({
                 'ရက်စွဲ၊ ဘောင်ချာ၊ ဖောက်သည် သို့ IMEI ရှာမည်...',
                 'Search date, invoice, customer, or IMEI...',
               )}
-              className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-slate-50/70 pr-3 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#0B5FFF] focus:bg-white focus:outline-none"
+              className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-slate-50/70 pr-3 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#F97316] focus:bg-white focus:outline-none"
             />
           </div>
 
@@ -798,7 +835,7 @@ export function SalesView({
             value={paymentFilter}
             onChange={(e) => setPaymentFilter(e.target.value as 'all' | PaymentMethod)}
             aria-label="Payment method filter"
-            className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700 focus:border-[#0B5FFF] focus:outline-none"
+            className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700 focus:border-[#F97316] focus:outline-none"
           >
             <option value="all">{t(lang, 'ပေးချေမှုအားလုံး', 'All Payments')}</option>
             {Object.keys(PAYMENT_LABELS).map((k) => (
@@ -812,7 +849,7 @@ export function SalesView({
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value as 'all' | 'completed' | 'voided')}
             aria-label="Invoice status filter"
-            className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700 focus:border-[#0B5FFF] focus:outline-none"
+            className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700 focus:border-[#F97316] focus:outline-none"
           >
             <option value="all">{t(lang, 'အခြေအနေအားလုံး', 'All Status')}</option>
             <option value="completed">{t(lang, 'ပြီးစီး', 'Completed')}</option>
@@ -858,8 +895,8 @@ export function SalesView({
               return (
                 <section
                   key={group.dateKey}
-                  className={`overflow-hidden rounded-xl border bg-white transition-colors ${
-                    isSelected ? 'border-[#0B5FFF]/50' : 'border-slate-200'
+                  className={`glass-card overflow-hidden rounded-2xl transition-colors ${
+                    isSelected ? 'ring-1 ring-orange-400/70' : ''
                   }`}
                 >
                   <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
@@ -884,7 +921,7 @@ export function SalesView({
                             {formatDateKeyLabel(group.dateKey)}
                           </span>
                           {group.dateKey === todayKey && (
-                            <span className="rounded bg-[#EEF4FF] px-1.5 py-0.5 text-[10px] font-semibold text-[#0B5FFF]">
+                            <span className="rounded bg-[#FFF7ED] px-1.5 py-0.5 text-[10px] font-semibold text-[#F97316]">
                               {t(lang, 'ယနေ့', 'Today')}
                             </span>
                           )}
@@ -974,7 +1011,7 @@ export function SalesView({
           )}
         </div>
       ) : (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <div className="glass-card overflow-hidden rounded-2xl">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
@@ -1037,6 +1074,19 @@ export function SalesView({
       onExportDailyCsv={handleExportDailyCsv}
       onClose={() => setDailyReportOpen(false)}
     />
+
+    {canEdit && onUpdateInvoice && (
+      <SaleInvoiceEditModal
+        invoice={editingInvoice}
+        products={products}
+        lang={lang}
+        onSave={(updated) => {
+          onUpdateInvoice(updated);
+          setEditingInvoice(null);
+        }}
+        onClose={() => setEditingInvoice(null)}
+      />
+    )}
     </>
   );
 }

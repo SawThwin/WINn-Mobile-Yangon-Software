@@ -1,8 +1,8 @@
-import { createHistoricalSampleSales, createSeedDatabase } from '../data/seedData';
+import { createSeedDatabase } from '../data/seedData';
 import type { ShopDatabase } from '../types/shop';
 import { getMaxSequence, nextUniqueSequence } from './format';
 
-const STORAGE_KEY = 'winn_mobile_yangon_db_v1';
+export const STORAGE_KEY = 'winn_mobile_yangon_db_v1';
 
 export function loadDatabase(): ShopDatabase {
   try {
@@ -59,18 +59,23 @@ export function loadDatabase(): ShopDatabase {
     });
 
     let nextSales = db.sales;
+    let nextRepairs = db.repairs;
+    let nextCustomers = db.customers;
     let nextVersion = db.version ?? 1;
-    if (nextVersion < 2) {
-      const existingIds = new Set(db.sales.map((s) => s.id));
-      const historical = createHistoricalSampleSales().filter(
-        (inv) => !existingIds.has(inv.id),
-      );
-      if (historical.length > 0) {
-        nextSales = [...db.sales, ...historical].sort(
-          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-        );
-      }
-      nextVersion = 2;
+    let clearedProductsAndSales = false;
+    let clearedRepairsAndCustomers = false;
+    if (nextVersion < 3) {
+      nextProducts.length = 0;
+      nextSales = [];
+      clearedProductsAndSales = true;
+      nextVersion = 3;
+      changed = true;
+    }
+    if (nextVersion < 4) {
+      nextRepairs = [];
+      nextCustomers = [];
+      clearedRepairsAndCustomers = true;
+      nextVersion = 4;
       changed = true;
     }
 
@@ -93,7 +98,7 @@ export function loadDatabase(): ShopDatabase {
     });
 
     const seenTickets = new Set<string>();
-    const normalizedRepairs = db.repairs.map((rep) => {
+    const normalizedRepairs = nextRepairs.map((rep) => {
       const key = (rep.ticketNo || '').trim().toUpperCase();
       if (!key || seenTickets.has(key)) {
         const { code } = nextUniqueSequence(
@@ -109,18 +114,37 @@ export function loadDatabase(): ShopDatabase {
       return rep;
     });
 
-    const computedLastInvoiceSeq = Math.max(
-      db.lastInvoiceSeq ?? 0,
-      getMaxSequence('WM', normalizedSales.map((s) => s.invoiceNo)),
-    );
-    const computedLastRepairSeq = Math.max(
-      db.lastRepairSeq ?? 0,
-      getMaxSequence('RP', normalizedRepairs.map((r) => r.ticketNo)),
-    );
+    const computedLastInvoiceSeq = clearedProductsAndSales
+      ? 0
+      : Math.max(
+          db.lastInvoiceSeq ?? 0,
+          getMaxSequence('WM', normalizedSales.map((s) => s.invoiceNo)),
+        );
+    const computedLastRepairSeq = clearedRepairsAndCustomers
+      ? 0
+      : Math.max(
+          db.lastRepairSeq ?? 0,
+          getMaxSequence('RP', normalizedRepairs.map((r) => r.ticketNo)),
+        );
     if (
       db.lastInvoiceSeq !== computedLastInvoiceSeq ||
       db.lastRepairSeq !== computedLastRepairSeq
     ) {
+      changed = true;
+    }
+
+    const normalizedUsers = Array.isArray(db.users) ? db.users : [];
+    if (!Array.isArray(db.users)) {
+      changed = true;
+    }
+
+    const normalizedExpenses = Array.isArray(db.expenses) ? db.expenses : [];
+    if (!Array.isArray(db.expenses)) {
+      changed = true;
+    }
+
+    const normalizedPriceHistory = Array.isArray(db.priceHistory) ? db.priceHistory : [];
+    if (!Array.isArray(db.priceHistory)) {
       changed = true;
     }
 
@@ -131,14 +155,23 @@ export function loadDatabase(): ShopDatabase {
         products: nextProducts,
         sales: normalizedSales,
         repairs: normalizedRepairs,
+        customers: nextCustomers,
+        expenses: normalizedExpenses,
+        priceHistory: normalizedPriceHistory,
         settings: nextSettings,
+        users: normalizedUsers,
         lastInvoiceSeq: computedLastInvoiceSeq,
         lastRepairSeq: computedLastRepairSeq,
       };
       saveDatabase(migrated);
       return migrated;
     }
-    return db;
+    return {
+      ...db,
+      users: normalizedUsers,
+      expenses: normalizedExpenses,
+      priceHistory: normalizedPriceHistory,
+    };
   } catch {
     return createSeedDatabase();
   }
