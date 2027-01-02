@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import {
-  Eye,
-  EyeOff,
   Lock,
+  Mail,
   Pencil,
   Plus,
   ShieldCheck,
@@ -11,558 +10,424 @@ import {
   Unlock,
   X,
 } from 'lucide-react';
-import {
-  createUserCredentials,
-  isValidUsername,
-  normalizeUsername,
-  verifyPassword,
-} from '../lib/auth';
-import {
-  formatDateOnly,
-  formatTimeYangon,
-  generateId,
-  getBranchLabel,
-} from '../lib/format';
+import { formatDateOnly, formatTimeYangon, getBranchLabel } from '../lib/format';
+import type { CloudMember, StaffInvite } from '../lib/firestoreStore';
 import { t } from '../lib/i18n';
-import type { Language, ShopBranch, UserAccount } from '../types/shop';
+import type { Language, ShopBranch } from '../types/shop';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface AccountsPanelProps {
-  users: UserAccount[];
+  members: CloudMember[];
+  invites: StaffInvite[];
   currentUserId: string;
   lang: Language;
-  onAddUser: (user: UserAccount) => void;
-  onToggleUserActive: (userId: string) => void;
-  onUpdateProfile: (
-    userId: string,
-    updates: {
-      displayName: string;
-      username: string;
-      passwordSalt?: string;
-      passwordHash?: string;
-    },
-  ) => void;
-  onDeleteUser: (userId: string) => void;
+  onInviteStaff: (payload: {
+    email: string;
+    displayName: string;
+    branch: ShopBranch;
+  }) => Promise<string | null>;
+  onToggleInvite: (invite: StaffInvite) => void;
+  onDeleteInvite: (inviteId: string) => void;
+  onToggleMemberActive: (member: CloudMember) => void;
+  onUpdateMemberName: (memberId: string, displayName: string) => Promise<string | null>;
+  onDeleteMember: (memberId: string) => void;
 }
 
 export function AccountsPanel({
-  users,
+  members,
+  invites,
   currentUserId,
   lang,
-  onAddUser,
-  onToggleUserActive,
-  onUpdateProfile,
-  onDeleteUser,
+  onInviteStaff,
+  onToggleInvite,
+  onDeleteInvite,
+  onToggleMemberActive,
+  onUpdateMemberName,
+  onDeleteMember,
 }: AccountsPanelProps) {
   const [displayName, setDisplayName] = useState('');
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
+  const [email, setEmail] = useState('');
   const [branch, setBranch] = useState<ShopBranch>('branch1');
   const [formError, setFormError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const [editTarget, setEditTarget] = useState<UserAccount | null>(null);
-  const [editDisplayName, setEditDisplayName] = useState('');
-  const [editUsername, setEditUsername] = useState('');
-  const [editPassword, setEditPassword] = useState('');
-  const [currentOwnerPass, setCurrentOwnerPass] = useState('');
-  const [showEditPasswords, setShowEditPasswords] = useState(false);
+  const [editMember, setEditMember] = useState<CloudMember | null>(null);
+  const [editName, setEditName] = useState('');
   const [editError, setEditError] = useState('');
-  const [deleteTarget, setDeleteTarget] = useState<UserAccount | null>(null);
+  const [editBusy, setEditBusy] = useState(false);
 
-  const flashNotice = (msg: string) => {
-    setNotice(msg);
-    window.setTimeout(() => {
-      setNotice((prev) => (prev === msg ? '' : prev));
-    }, 3200);
-  };
+  const [deleteMemberTarget, setDeleteMemberTarget] = useState<CloudMember | null>(null);
+  const [deleteInviteTarget, setDeleteInviteTarget] = useState<StaffInvite | null>(null);
 
-  const handleCreateStaff = async (e: React.FormEvent) => {
+  const handleInviteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
+    setNotice('');
+    const cleanEmail = email.trim().toLowerCase();
     const cleanName = displayName.trim();
-    const normUser = normalizeUsername(username);
-
     if (!cleanName) {
-      setFormError(t(lang, 'အရောင်းစာရေးအမည် ထည့်ပါ။', 'Enter staff display name.'));
+      setFormError(t(lang, 'ဝန်ထမ်းအမည် ထည့်သွင်းပါ။', 'Enter a staff display name.'));
       return;
     }
-    if (!isValidUsername(normUser)) {
-      setFormError(
-        t(
-          lang,
-          'Username သည် ၃–၃၂ လုံး (အင်္ဂလိပ်စာလုံး၊ ဂဏန်း၊ . _ -) ဖြစ်ရပါမည်။',
-          'Username must be 3–32 characters (letters, numbers, ., _, -).',
-        ),
-      );
-      return;
-    }
-    if (users.some((u) => normalizeUsername(u.username) === normUser)) {
-      setFormError(
-        t(lang, 'ဤ Username ကို အသုံးပြုပြီးသားဖြစ်နေပါသည်။', 'This username is already taken.'),
-      );
-      return;
-    }
-    if (password.length < 6) {
-      setFormError(
-        t(lang, 'စကားဝှက် အနည်းဆုံး ၆ လုံး ထည့်ပါ။', 'Password must be at least 6 characters.'),
-      );
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setFormError(t(lang, 'မှန်ကန်သော Google Email ထည့်သွင်းပါ။', 'Enter a valid Google email address.'));
       return;
     }
 
     setBusy(true);
     try {
-      const { passwordSalt, passwordHash } = await createUserCredentials(password);
-      const staff: UserAccount = {
-        id: generateId('USR'),
-        username: normUser,
-        displayName: cleanName,
-        role: 'staff',
-        branch,
-        passwordSalt,
-        passwordHash,
-        active: true,
-        createdAt: new Date().toISOString(),
-      };
-      onAddUser(staff);
+      const err = await onInviteStaff({ email: cleanEmail, displayName: cleanName, branch });
+      if (err) {
+        setFormError(err);
+        return;
+      }
       setDisplayName('');
-      setUsername('');
-      setPassword('');
-      flashNotice(
+      setEmail('');
+      setNotice(
         t(
           lang,
-          `${cleanName} (${getBranchLabel(branch, lang)}) အကောင့် ဖန်တီးပြီးပါပြီ။`,
-          `Created login for ${cleanName} (${getBranchLabel(branch, lang)}).`,
+          `${cleanEmail} အား ${getBranchLabel(branch, lang)} တွင် ဝင်ရောက်ခွင့် ပေးပြီးပါပြီ။`,
+          `Authorized ${cleanEmail} for ${getBranchLabel(branch, lang)}.`,
         ),
       );
+      window.setTimeout(() => setNotice(''), 3500);
     } finally {
       setBusy(false);
     }
   };
 
-  const openEditModal = (user: UserAccount) => {
-    setEditTarget(user);
-    setEditDisplayName(user.displayName);
-    setEditUsername(user.username);
-    setEditPassword('');
-    setCurrentOwnerPass('');
-    setShowEditPasswords(false);
-    setEditError('');
-  };
-
-  const handleConfirmEdit = async (e: React.FormEvent) => {
+  const handleSaveName = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editTarget) return;
+    if (!editMember) return;
     setEditError('');
-
-    const cleanName = editDisplayName.trim();
-    const normUser = normalizeUsername(editUsername);
-    if (!cleanName) {
-      setEditError(t(lang, 'အမည် ထည့်သွင်းပါ။', 'Enter a display name.'));
+    const clean = editName.trim();
+    if (!clean) {
+      setEditError(t(lang, 'အမည် ထည့်သွင်းပါ။', 'Display name is required.'));
       return;
     }
-    if (!isValidUsername(normUser)) {
-      setEditError(
-        t(
-          lang,
-          'Username သည် ၃–၃၂ လုံး (အင်္ဂလိပ်စာလုံး၊ ဂဏန်း၊ . _ -) ဖြစ်ရပါမည်။',
-          'Username must be 3–32 characters (letters, numbers, ., _, -).',
-        ),
-      );
-      return;
-    }
-    if (
-      users.some(
-        (u) => u.id !== editTarget.id && normalizeUsername(u.username) === normUser,
-      )
-    ) {
-      setEditError(
-        t(lang, 'ဤ Username ကို အသုံးပြုပြီးသားဖြစ်နေပါသည်။', 'This username is already taken.'),
-      );
-      return;
-    }
-    if (editPassword && editPassword.length < 6) {
-      setEditError(
-        t(lang, 'စကားဝှက်အသစ် အနည်းဆုံး ၆ လုံး ထည့်ပါ။', 'New password must be at least 6 characters.'),
-      );
-      return;
-    }
-
-    setBusy(true);
+    setEditBusy(true);
     try {
-      if (editTarget.id === currentUserId) {
-        if (!currentOwnerPass) {
-          setEditError(
-            t(
-              lang,
-              'ပြောင်းလဲရန် လက်ရှိ Owner စကားဝှက်ကို ထည့်သွင်းပါ။',
-              'Enter your current password to save changes.',
-            ),
-          );
-          return;
-        }
-        const validCurrent = await verifyPassword(
-          currentOwnerPass,
-          editTarget.passwordSalt,
-          editTarget.passwordHash,
-        );
-        if (!validCurrent) {
-          setEditError(
-            t(lang, 'လက်ရှိ Owner စကားဝှက် မမှန်ကန်ပါ။', 'Current password is incorrect.'),
-          );
-          return;
-        }
+      const err = await onUpdateMemberName(editMember.uid, clean);
+      if (err) {
+        setEditError(err);
+        return;
       }
-
-      let passwordSalt: string | undefined;
-      let passwordHash: string | undefined;
-      if (editPassword) {
-        const creds = await createUserCredentials(editPassword);
-        passwordSalt = creds.passwordSalt;
-        passwordHash = creds.passwordHash;
-      }
-
-      onUpdateProfile(editTarget.id, {
-        displayName: cleanName,
-        username: normUser,
-        ...(passwordSalt && passwordHash ? { passwordSalt, passwordHash } : {}),
-      });
-      setEditTarget(null);
-      setEditPassword('');
-      setCurrentOwnerPass('');
-      flashNotice(
-        t(
-          lang,
-          `${cleanName} အကောင့်အချက်အလက် ပြင်ဆင်ပြီးပါပြီ။`,
-          `Updated account profile for ${cleanName}.`,
-        ),
-      );
+      setEditMember(null);
+      setNotice(t(lang, 'အကောင့်အမည် ပြင်ဆင်ပြီးပါပြီ။', 'Display name updated.'));
+      window.setTimeout(() => setNotice(''), 3000);
     } finally {
-      setBusy(false);
+      setEditBusy(false);
     }
   };
 
-  const sortedUsers = [...users].sort((a, b) => {
-    if (a.role !== b.role) return a.role === 'owner' ? -1 : 1;
-    if (a.branch !== b.branch) return (a.branch ?? '') < (b.branch ?? '') ? -1 : 1;
-    return a.displayName.localeCompare(b.displayName);
-  });
+  const activeEmails = new Set(members.map((m) => m.email.trim().toLowerCase()));
+  const pendingInvites = invites.filter((inv) => !activeEmails.has(inv.email.trim().toLowerCase()));
 
   return (
-    <div className="glass-card space-y-5 rounded-2xl p-6">
+    <div className="glass-card space-y-6 rounded-2xl p-6">
       <div>
         <h2 className="text-base font-semibold text-zinc-900">
-          {t(lang, 'အရောင်းဆိုင် အကောင့်များ စီမံခန့်ခွဲမှု', 'Shop Login Accounts')}
+          {t(lang, 'အကောင့်နှင့် ဆိုင်ခွဲဝင်ရောက်ခွင့် စီမံခန့်ခွဲမှု', 'Team Access & Branch Permissions')}
         </h2>
         <p className="mt-1 text-xs leading-relaxed text-zinc-500">
           {t(
             lang,
-            'ဆိုင်ခွဲ (၁) နှင့် ဆိုင်ခွဲ (၂) အရောင်းစာရေးများအတွက် ကိုယ်ပိုင် Username / Password ဖန်တီးပေးနိုင်ပါသည်။ အရောင်းစာရေးများသည် မိမိတာဝန်ကျရာ ဆိုင်၏ ပစ္စည်းစာရင်းကို ကြည့်ရှုရန်နှင့် အရောင်းဖွင့်ရန်သာ ခွင့်ပြုထားပြီး ပြင်ဆင်ဖျက်သိမ်းခွင့် မရှိပါ။',
-            'Create dedicated login accounts for Shop 1 and Shop 2 sales staff. Staff can only view their assigned branch stock and process sales, with zero edit or delete permissions.',
+            'ဆိုင်ခွဲ (၁) နှင့် ဆိုင်ခွဲ (၂) ဝန်ထမ်းများ၏ Google Email ကို ထည့်သွင်းပြီး ဝင်ရောက်ခွင့် ပေးနိုင်ပါသည်။ ဝန်ထမ်းများသည် သက်ဆိုင်ရာ ဆိုင်ခွဲ၏ POS၊ လက်ကျန်၊ အရောင်းစာရင်းနှင့် ကုန်ကျစရိတ်မှတ်တမ်းသစ်ကိုသာ သုံးစွဲနိုင်ပါသည်။',
+            'Authorize staff Google emails for Shop 1 or Shop 2. Staff sign in once with Google on any device and only access their assigned branch.',
           )}
         </p>
       </div>
 
-      {/* Create Staff Account Form */}
+      {/* Invite Staff by Google Email */}
       <form
-        onSubmit={handleCreateStaff}
-        className="space-y-3 rounded-2xl border border-white/80 bg-white/50 p-4 text-xs backdrop-blur-md"
+        onSubmit={(e) => void handleInviteSubmit(e)}
+        className="grid grid-cols-1 gap-3 rounded-2xl border border-zinc-200/80 bg-zinc-50/70 p-4 sm:grid-cols-2 lg:grid-cols-12"
       >
-        <p className="font-semibold text-zinc-800">
-          {t(lang, 'အရောင်းစာရေး အကောင့်အသစ် ဖန်တီးမည်', 'Create Branch Staff Account')}
-        </p>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <label className="flex flex-col gap-1">
-            <span className="font-medium text-zinc-600">
-              {t(lang, 'တာဝန်ကျရာဆိုင်', 'Assigned Branch')}
-            </span>
-            <select
-              value={branch}
-              onChange={(e) => setBranch(e.target.value as ShopBranch)}
-              className="min-h-[38px] rounded-xl border border-white/80 bg-white/85 px-2.5 text-xs text-zinc-900 focus:border-orange-400 focus:outline-none"
-            >
-              <option value="branch1">{getBranchLabel('branch1', lang)}</option>
-              <option value="branch2">{getBranchLabel('branch2', lang)}</option>
-            </select>
+        <div className="lg:col-span-3">
+          <label className="mb-1 block text-[11px] font-semibold text-zinc-600">
+            {t(lang, 'အမည် (Display Name)', 'Display Name')}
           </label>
-
-          <label className="flex flex-col gap-1">
-            <span className="font-medium text-zinc-600">
-              {t(lang, 'အရောင်းစာရေး အမည် *', 'Staff Name *')}
-            </span>
-            <input
-              type="text"
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              placeholder={t(lang, 'ဥပမာ မောင်အောင်', 'e.g. Mg Aung')}
-              className="min-h-[38px] rounded-xl border border-white/80 bg-white/85 px-3 text-xs text-zinc-900 focus:border-orange-400 focus:outline-none"
-            />
-          </label>
-
-          <label className="flex flex-col gap-1">
-            <span className="font-medium text-zinc-600">Username *</span>
-            <input
-              type="text"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder={branch === 'branch1' ? 'shop1_aung' : 'shop2_su'}
-              className="min-h-[38px] rounded-xl border border-white/80 bg-white/85 px-3 font-mono text-xs text-zinc-900 focus:border-orange-400 focus:outline-none"
-            />
-          </label>
-
-          <label className="flex flex-col gap-1">
-            <span className="font-medium text-zinc-600">Password * (6+)</span>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••"
-              className="min-h-[38px] rounded-xl border border-white/80 bg-white/85 px-3 text-xs text-zinc-900 focus:border-orange-400 focus:outline-none"
-            />
-          </label>
+          <input
+            type="text"
+            value={displayName}
+            onChange={(e) => setDisplayName(e.target.value)}
+            placeholder={t(lang, 'ဥပမာ - မဆု (ဆိုင် ၁)', 'e.g. Su Su (Shop 1)')}
+            className="min-h-[40px] w-full rounded-xl border border-zinc-200 bg-white px-3 text-xs text-zinc-900 focus:border-orange-400 focus:outline-none"
+          />
         </div>
-
-        {formError && <p className="font-medium text-red-700">{formError}</p>}
-        {notice && <p className="font-medium text-emerald-700">{notice}</p>}
-
-        <div className="flex justify-end">
+        <div className="lg:col-span-4">
+          <label className="mb-1 block text-[11px] font-semibold text-zinc-600">
+            {t(lang, 'ဝန်ထမ်း Google Email', 'Staff Google Email')}
+          </label>
+          <input
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="staff@gmail.com"
+            className="min-h-[40px] w-full rounded-xl border border-zinc-200 bg-white px-3 font-mono text-xs text-zinc-900 focus:border-orange-400 focus:outline-none"
+          />
+        </div>
+        <div className="lg:col-span-3">
+          <label className="mb-1 block text-[11px] font-semibold text-zinc-600">
+            {t(lang, 'တာဝန်ကျ ဆိုင်ခွဲ', 'Assigned Branch')}
+          </label>
+          <select
+            value={branch}
+            onChange={(e) => setBranch(e.target.value === 'branch2' ? 'branch2' : 'branch1')}
+            className="min-h-[40px] w-full rounded-xl border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-900 focus:border-orange-400 focus:outline-none"
+          >
+            <option value="branch1">{getBranchLabel('branch1', lang)}</option>
+            <option value="branch2">{getBranchLabel('branch2', lang)}</option>
+          </select>
+        </div>
+        <div className="flex items-end lg:col-span-2">
           <button
             type="submit"
             disabled={busy}
-            className="btn-orange inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-4 text-xs font-semibold disabled:opacity-60"
+            className="btn-orange inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-white disabled:opacity-60"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            {t(lang, 'အကောင့်ဖန်တီးမည်', 'Create Login Account')}
+            {busy ? t(lang, 'သိမ်းနေ...', 'Saving...') : t(lang, 'ထည့်သွင်းမည်', 'Authorize')}
           </button>
         </div>
+        {formError && (
+          <p className="text-xs font-medium text-red-600 sm:col-span-2 lg:col-span-12">
+            {formError}
+          </p>
+        )}
+        {notice && (
+          <p className="text-xs font-medium text-emerald-700 sm:col-span-2 lg:col-span-12">
+            {notice}
+          </p>
+        )}
       </form>
 
-      {/* Accounts List */}
-      <div className="overflow-hidden rounded-2xl border border-white/80 bg-white/45">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="border-b border-zinc-200/50 bg-white/45 text-[10.5px] font-semibold tracking-wider text-zinc-500 uppercase">
-                <th className="px-4 py-2.5">{t(lang, 'အမည် / Username', 'Account')}</th>
-                <th className="px-3 py-2.5">{t(lang, 'အခန်းကဏ္ဍ / ဆိုင်', 'Role / Branch')}</th>
-                <th className="px-3 py-2.5">{t(lang, 'နောက်ဆုံးဝင်ရောက်ချိန်', 'Last Login')}</th>
-                <th className="px-3 py-2.5">{t(lang, 'အခြေအနေ', 'Status')}</th>
-                <th className="px-4 py-2.5 text-right">{t(lang, 'လုပ်ဆောင်ချက်', 'Actions')}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-200/45">
-              {sortedUsers.map((u) => {
-                const isOwner = u.role === 'owner';
-                return (
-                  <tr key={u.id} className="hover:bg-white/50">
-                    <td className="px-4 py-2.5">
-                      <p className="font-semibold text-zinc-900">{u.displayName}</p>
-                      <p className="font-mono text-[11px] text-zinc-500">@{u.username}</p>
-                    </td>
-                    <td className="px-3 py-2.5 whitespace-nowrap">
+      {/* Active Signed-in Members */}
+      <div className="space-y-2.5">
+        <h3 className="text-xs font-semibold tracking-wider text-zinc-500 uppercase">
+          {t(lang, 'ဝင်ရောက်ထားသော အကောင့်များ', 'Active Accounts')} ({members.length})
+        </h3>
+        <div className="divide-y divide-zinc-100 rounded-2xl border border-zinc-200/80 bg-white">
+          {members.map((m) => {
+            const isSelf = m.uid === currentUserId;
+            const isOwnerRole = m.role === 'owner';
+            return (
+              <div
+                key={m.uid}
+                className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <div
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                      isOwnerRole
+                        ? 'bg-orange-100 text-orange-600'
+                        : 'bg-sky-100 text-sky-700'
+                    }`}
+                  >
+                    {isOwnerRole ? (
+                      <ShieldCheck className="h-4.5 w-4.5" aria-hidden="true" />
+                    ) : (
+                      <Store className="h-4.5 w-4.5" aria-hidden="true" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-sm font-semibold text-zinc-900">
+                        {m.displayName}
+                      </span>
                       <span
-                        className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                          isOwner
-                            ? 'bg-zinc-900 text-white'
-                            : u.branch === 'branch1'
-                              ? 'bg-orange-100/90 text-orange-800'
-                              : 'bg-sky-100/90 text-sky-800'
+                        className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+                          isOwnerRole
+                            ? 'bg-orange-50 text-orange-700'
+                            : 'bg-sky-50 text-sky-700'
                         }`}
                       >
-                        {isOwner ? (
-                          <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-                        ) : (
-                          <Store className="h-3 w-3" aria-hidden="true" />
-                        )}
-                        {isOwner
+                        {isOwnerRole
                           ? 'Owner'
-                          : getBranchLabel(u.branch, lang)}
+                          : getBranchLabel(m.branch === 'branch2' ? 'branch2' : 'branch1', lang)}
                       </span>
-                    </td>
-                    <td className="px-3 py-2.5 font-mono text-[11px] text-zinc-600 tabular-nums whitespace-nowrap">
-                      {u.lastLoginAt
-                        ? `${formatDateOnly(u.lastLoginAt)} ${formatTimeYangon(u.lastLoginAt, false)}`
-                        : '—'}
-                    </td>
-                    <td className="px-3 py-2.5 whitespace-nowrap">
-                      <span
-                        className={`text-[11px] font-semibold ${
-                          u.active ? 'text-emerald-700' : 'text-red-700'
+                      {!m.active && (
+                        <span className="rounded-md bg-red-50 px-1.5 py-0.5 text-[10px] font-semibold text-red-700">
+                          {t(lang, 'ပိတ်ထားသည်', 'Locked')}
+                        </span>
+                      )}
+                      {isSelf && (
+                        <span className="text-[10px] font-medium text-emerald-700">
+                          ({t(lang, 'လက်ရှိအကောင့်', 'You')})
+                        </span>
+                      )}
+                    </div>
+                    <p className="truncate font-mono text-[11px] text-zinc-500">{m.email}</p>
+                    {m.lastLoginAt && (
+                      <p className="text-[10.5px] text-zinc-400">
+                        {t(lang, 'နောက်ဆုံးဝင်ရောက်ချိန်', 'Last sign-in')}:{' '}
+                        {formatDateOnly(m.lastLoginAt)} {formatTimeYangon(m.lastLoginAt, false)}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 self-end sm:self-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditMember(m);
+                      setEditName(m.displayName);
+                      setEditError('');
+                    }}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-zinc-200 px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+                  >
+                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                    {t(lang, 'ပြင်မည်', 'Edit')}
+                  </button>
+                  {!isOwnerRole && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onToggleMemberActive(m)}
+                        title={m.active ? 'Lock account' : 'Activate account'}
+                        className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors ${
+                          m.active
+                            ? 'border-amber-200 text-amber-700 hover:bg-amber-50'
+                            : 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'
                         }`}
                       >
-                        {u.active
-                          ? t(lang, 'ဖွင့်ထား', 'Active')
-                          : t(lang, 'ပိတ်ထား', 'Locked')}
-                      </span>
-                    </td>
-                    <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(u)}
-                          title={t(lang, 'အမည် / Username / Password ပြင်မည်', 'Edit name, username & password')}
-                          aria-label={t(lang, 'အမည် / Username / Password ပြင်မည်', 'Edit name, username & password')}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-orange-50 hover:text-orange-700"
-                        >
-                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                        {!isOwner && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => onToggleUserActive(u.id)}
-                              title={
-                                u.active
-                                  ? t(lang, 'အကောင့်ပိတ်မည်', 'Lock account')
-                                  : t(lang, 'အကောင့်ပြန်ဖွင့်မည်', 'Unlock account')
-                              }
-                              aria-label={
-                                u.active
-                                  ? t(lang, 'အကောင့်ပိတ်မည်', 'Lock account')
-                                  : t(lang, 'အကောင့်ပြန်ဖွင့်မည်', 'Unlock account')
-                              }
-                              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-amber-50 hover:text-amber-700"
-                            >
-                              {u.active ? (
-                                <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                              ) : (
-                                <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setDeleteTarget(u)}
-                              title={t(lang, 'ဖျက်မည်', 'Delete account')}
-                              aria-label={t(lang, 'ဖျက်မည်', 'Delete account')}
-                              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-red-50 hover:text-red-700"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
-                          </>
+                        {m.active ? (
+                          <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
                         )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteMemberTarget(m)}
+                        title="Remove account"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-200 text-red-600 hover:bg-red-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
 
-      {/* Edit Account Name, Username & Password Modal */}
-      {editTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4 backdrop-blur-md"
-          role="dialog"
-          aria-modal="true"
-        >
+      {/* Pending Email Invitations */}
+      {pendingInvites.length > 0 && (
+        <div className="space-y-2.5">
+          <h3 className="text-xs font-semibold tracking-wider text-zinc-500 uppercase">
+            {t(lang, 'ဝင်ရောက်ရန် စောင့်နေသော အီးမေးလ်များ', 'Authorized Emails (Pending First Sign-in)')} (
+            {pendingInvites.length})
+          </h3>
+          <div className="divide-y divide-zinc-100 rounded-2xl border border-zinc-200/80 bg-white">
+            {pendingInvites.map((inv) => (
+              <div
+                key={inv.id}
+                className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-zinc-100 text-zinc-600">
+                    <Mail className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-sm font-semibold text-zinc-900">
+                        {inv.displayName}
+                      </span>
+                      <span className="rounded-md bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700">
+                        {getBranchLabel(inv.branch, lang)}
+                      </span>
+                      {!inv.active && (
+                        <span className="rounded-md bg-red-50 px-1.5 py-0.5 text-[10px] font-semibold text-red-700">
+                          {t(lang, 'ပိတ်ထားသည်', 'Paused')}
+                        </span>
+                      )}
+                    </div>
+                    <p className="truncate font-mono text-[11px] text-zinc-500">{inv.email}</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 self-end sm:self-center">
+                  <button
+                    type="button"
+                    onClick={() => onToggleInvite(inv)}
+                    className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors ${
+                      inv.active
+                        ? 'border-amber-200 text-amber-700 hover:bg-amber-50'
+                        : 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'
+                    }`}
+                  >
+                    {inv.active ? (
+                      <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteInviteTarget(inv)}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-200 text-red-600 hover:bg-red-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Edit Display Name Modal */}
+      {editMember && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 backdrop-blur-xs">
           <form
-            onSubmit={handleConfirmEdit}
-            className="glass-modal w-full max-w-sm overflow-hidden rounded-2xl"
+            onSubmit={(e) => void handleSaveName(e)}
+            className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl"
           >
-            <div className="flex items-center justify-between border-b border-white/70 bg-white/40 px-5 py-3.5">
-              <h3 className="text-sm font-semibold text-zinc-900">
-                {t(lang, 'အကောင့်ပြင်ဆင်မည်', 'Edit Account')} — {editTarget.displayName}
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-base font-semibold text-zinc-900">
+                {t(lang, 'အကောင့်အမည် ပြင်ဆင်မည်', 'Edit Account Name')}
               </h3>
               <button
                 type="button"
-                onClick={() => setEditTarget(null)}
-                aria-label="Close"
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-white/80"
+                onClick={() => setEditMember(null)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
-            <div className="space-y-3 p-5 text-xs">
-              <label className="flex flex-col gap-1.5">
-                <span className="font-medium text-zinc-700">
-                  {t(lang, 'အမည် (Display Name)', 'Display Name')}
-                </span>
-                <input
-                  type="text"
-                  required
-                  value={editDisplayName}
-                  onChange={(e) => setEditDisplayName(e.target.value)}
-                  className="min-h-[38px] rounded-xl border border-zinc-200 bg-white px-3 text-zinc-900 focus:border-orange-400 focus:outline-none"
-                />
-              </label>
-
-              <label className="flex flex-col gap-1.5">
-                <span className="font-medium text-zinc-700">Username</span>
-                <input
-                  type="text"
-                  required
-                  value={editUsername}
-                  onChange={(e) => setEditUsername(e.target.value)}
-                  className="min-h-[38px] rounded-xl border border-zinc-200 bg-white px-3 font-mono text-zinc-900 focus:border-orange-400 focus:outline-none"
-                />
-              </label>
-
-              {editTarget.id === currentUserId && (
-                <label className="flex flex-col gap-1.5">
-                  <span className="font-medium text-zinc-700">
-                    {t(lang, 'လက်ရှိ စကားဝှက် *', 'Current Password *')}
-                  </span>
-                  <div className="relative">
-                    <input
-                      type={showEditPasswords ? 'text' : 'password'}
-                      required
-                      value={currentOwnerPass}
-                      onChange={(e) => setCurrentOwnerPass(e.target.value)}
-                      placeholder="••••••"
-                      className="min-h-[38px] w-full rounded-xl border border-zinc-200 bg-white pr-9 pl-3 focus:border-orange-400 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowEditPasswords((prev) => !prev)}
-                      aria-label={showEditPasswords ? 'Hide password' : 'Show password'}
-                      className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-zinc-400 hover:text-zinc-700"
-                    >
-                      {showEditPasswords ? (
-                        <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-                      ) : (
-                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
-                    </button>
-                  </div>
-                </label>
-              )}
-
-              <label className="flex flex-col gap-1.5">
-                <span className="font-medium text-zinc-700">
-                  {t(
-                    lang,
-                    'စကားဝှက်အသစ် (ပြောင်းလိုမှသာ ထည့်ပါ)',
-                    'New Password (leave blank to keep current)',
-                  )}
-                </span>
-                <input
-                  type={showEditPasswords ? 'text' : 'password'}
-                  value={editPassword}
-                  onChange={(e) => setEditPassword(e.target.value)}
-                  placeholder="Min 6 characters"
-                  className="min-h-[38px] rounded-xl border border-zinc-200 bg-white px-3 focus:border-orange-400 focus:outline-none"
-                />
-              </label>
-
-              {editError && <p className="font-medium text-red-700">{editError}</p>}
-            </div>
-            <div className="flex justify-end gap-2 border-t border-white/70 bg-white/40 px-5 py-3">
+            <p className="mb-3 rounded-lg bg-zinc-50 px-3 py-2 font-mono text-xs text-zinc-600">
+              {editMember.email}
+            </p>
+            <label className="block space-y-1.5 text-xs">
+              <span className="font-medium text-zinc-700">
+                {t(lang, 'ပြသမည့် အမည်', 'Display Name')}
+              </span>
+              <input
+                type="text"
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                className="min-h-[42px] w-full rounded-xl border border-zinc-200 px-3 text-sm focus:border-orange-400 focus:outline-none"
+              />
+            </label>
+            {editError && <p className="mt-2 text-xs font-medium text-red-600">{editError}</p>}
+            <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setEditTarget(null)}
-                className="min-h-[36px] rounded-xl border border-zinc-200 bg-white px-3.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+                onClick={() => setEditMember(null)}
+                className="min-h-[38px] rounded-xl border border-zinc-200 px-4 text-xs font-semibold text-zinc-700 hover:bg-zinc-50"
               >
                 {t(lang, 'ပယ်ဖျက်', 'Cancel')}
               </button>
               <button
                 type="submit"
-                disabled={busy}
-                className="btn-orange min-h-[36px] rounded-xl px-4 text-xs font-semibold disabled:opacity-60"
+                disabled={editBusy}
+                className="btn-orange min-h-[38px] rounded-xl px-4 text-xs font-semibold text-white disabled:opacity-60"
               >
-                {t(lang, 'သိမ်းဆည်းမည်', 'Save Changes')}
+                {editBusy ? t(lang, 'သိမ်းနေ...', 'Saving...') : t(lang, 'သိမ်းမည်', 'Save')}
               </button>
             </div>
           </form>
@@ -570,26 +435,33 @@ export function AccountsPanel({
       )}
 
       <ConfirmDialog
-        open={deleteTarget !== null}
-        title={t(lang, 'အကောင့် ဖျက်မည်လား?', 'Delete account?')}
+        open={Boolean(deleteMemberTarget)}
+        title={t(lang, 'ဝန်ထမ်းအကောင့် ဖယ်ရှားမည်လား?', 'Remove staff account?')}
         message={
-          deleteTarget
-            ? t(
-                lang,
-                `${deleteTarget.displayName} (@${deleteTarget.username}) အကောင့်ကို ဖျက်လိုက်ပါမည်။ ယခင်ရောင်းချခဲ့သော ဘောင်ချာမှတ်တမ်းများကို မထိခိုက်ပါ။`,
-                `Delete login account ${deleteTarget.displayName} (@${deleteTarget.username})? Past sales records will keep their cashier history.`,
-              )
+          deleteMemberTarget
+            ? `${deleteMemberTarget.displayName} (${deleteMemberTarget.email}) will immediately lose access to this shop.`
             : ''
         }
-        confirmLabel={t(lang, 'ဖျက်မည်', 'Delete')}
-        cancelLabel={t(lang, 'မဖျက်တော့ပါ', 'Cancel')}
+        confirmLabel={t(lang, 'ဖယ်ရှားမည်', 'Remove')}
+        cancelLabel={t(lang, 'ပယ်ဖျက်', 'Cancel')}
         onConfirm={() => {
-          if (deleteTarget) {
-            onDeleteUser(deleteTarget.id);
-            setDeleteTarget(null);
-          }
+          if (deleteMemberTarget) onDeleteMember(deleteMemberTarget.uid);
+          setDeleteMemberTarget(null);
         }}
-        onCancel={() => setDeleteTarget(null)}
+        onCancel={() => setDeleteMemberTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteInviteTarget)}
+        title={t(lang, 'အီးမေးလ်ဖိတ်ခေါ်ချက် ဖျက်မည်လား?', 'Remove email authorization?')}
+        message={deleteInviteTarget ? `${deleteInviteTarget.email} will no longer be able to join.` : ''}
+        confirmLabel={t(lang, 'ဖျက်မည်', 'Delete')}
+        cancelLabel={t(lang, 'ပယ်ဖျက်', 'Cancel')}
+        onConfirm={() => {
+          if (deleteInviteTarget) onDeleteInvite(deleteInviteTarget.id);
+          setDeleteInviteTarget(null);
+        }}
+        onCancel={() => setDeleteInviteTarget(null)}
       />
     </div>
   );

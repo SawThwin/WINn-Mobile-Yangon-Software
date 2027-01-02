@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Bell,
   CalendarDays,
@@ -19,27 +19,55 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { createSeedDatabase } from './data/seedData';
+import { clearPersistedSession, hasOwnerAccess, isProductVisibleToBranch } from './lib/auth';
 import {
-  clearPersistedSession,
-  createSessionFromUser,
-  getSavedSessionUserId,
-  hasOwnerAccess,
-  isProductVisibleToBranch,
-  loadPersistedSession,
-  savePersistedSession,
-} from './lib/auth';
+  OperationType,
+  auth,
+  firestoreDb,
+  googleProvider,
+  handleFirestoreError,
+} from './lib/firebase';
+import {
+  addExpenseCloud,
+  addProductCloud,
+  adjustProductStockCloud,
+  allocateSequenceCloud,
+  applyBulkPriceUpdatesCloud,
+  completeSaleCloud,
+  deleteCustomerCloud,
+  deleteExpenseCloud,
+  deleteMemberCloud,
+  deleteProductCloud,
+  deleteRepairCloud,
+  deleteStaffInviteCloud,
+  importDatabaseToCloud,
+  memberToSession,
+  resolveOrClaimMember,
+  saveCustomerCloud,
+  saveRepairCloud,
+  saveSettingsCloud,
+  toggleMemberActiveCloud,
+  toggleStaffInviteCloud,
+  updateExpenseCloud,
+  updateMemberDisplayNameCloud,
+  updateProductWithSkuSyncCloud,
+  updateSaleCloud,
+  upsertStaffInviteCloud,
+  voidSaleCloud,
+  type CloudMember,
+  type StaffInvite,
+} from './lib/firestoreStore';
 import {
   formatDateOnly,
   formatTimeYangon,
   generateId,
   getBranchLabel,
-  getMaxSequence,
   nextSequenceNo,
-  nextUniqueSequence,
 } from './lib/format';
 import { NAV_LABELS, t } from './lib/i18n';
-import { STORAGE_KEY, loadDatabase, saveDatabase } from './lib/storage';
 import type {
   AuthSession,
   CartItem,
@@ -47,7 +75,6 @@ import type {
   Language,
   PaymentEntry,
   PaymentMethod,
-  PriceChangeEntry,
   Product,
   RepairTicket,
   SaleInvoice,
@@ -55,7 +82,6 @@ import type {
   ShopDatabase,
   ShopExpense,
   ShopSettings,
-  UserAccount,
   ViewKey,
 } from './types/shop';
 import { CustomersView } from './components/CustomersView';
@@ -94,22 +120,27 @@ export interface InventoryNavIntent {
 }
 
 export default function App() {
-  const initialDbRef = useRef<ShopDatabase | null>(null);
-  if (!initialDbRef.current) {
-    initialDbRef.current = loadDatabase();
-  }
-  const initialSessionRef = useRef<AuthSession | null | undefined>(undefined);
-  if (initialSessionRef.current === undefined) {
-    initialSessionRef.current = loadPersistedSession(initialDbRef.current.users ?? []);
-  }
-  const [db, setDb] = useState<ShopDatabase>(() => initialDbRef.current as ShopDatabase);
-  const [session, setSession] = useState<AuthSession | null>(
-    () => initialSessionRef.current ?? null,
-  );
+  const [db, setDb] = useState<ShopDatabase>(() => {
+    const empty = createSeedDatabase();
+    return {
+      ...empty,
+      products: [],
+      sales: [],
+      repairs: [],
+      customers: [],
+      expenses: [],
+      priceHistory: [],
+      users: [],
+    };
+  });
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [pendingEmail, setPendingEmail] = useState<string | null>(null);
+  const [pendingReason, setPendingReason] = useState<'uninvited' | 'locked' | null>(null);
+  const [cloudMembers, setCloudMembers] = useState<CloudMember[]>([]);
+  const [staffInvites, setStaffInvites] = useState<StaffInvite[]>([]);
   const [lang, setLang] = useState<Language>('en');
-  const [view, setView] = useState<ViewKey>(() =>
-    initialSessionRef.current?.role === 'staff' ? 'pos' : 'dashboard',
-  );
+  const [view, setView] = useState<ViewKey>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [receipt, setReceipt] = useState<ReceiptPayload | null>(null);
   const [toast, setToast] = useState<string>('');
@@ -119,19 +150,59 @@ export default function App() {
 
   const isOwner = hasOwnerAccess(session);
   const lockedBranch = isOwner ? undefined : session?.branch;
-  const lastInvoiceSeqRef = useRef<number>(
-    Math.max(
-      db.lastInvoiceSeq ?? 0,
-      getMaxSequence('WM', db.sales.map((s) => s.invoiceNo)),
-    ),
-  );
-  const lastRepairSeqRef = useRef<number>(
-    Math.max(
-      db.lastRepairSeq ?? 0,
-      getMaxSequence('RP', db.repairs.map((r) => r.ticketNo)),
-    ),
-  );
 
+  // Firebase Auth Readiness Gate (Google Sign-In)
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      void (async () => {
+        if (!firebaseUser) {
+          setSession(null);
+          setPendingEmail(null);
+          setPendingReason(null);
+          setCloudMembers([]);
+          setStaffInvites([]);
+          setAuthReady(true);
+          return;
+        }
+        try {
+          const member = await resolveOrClaimMember(firebaseUser);
+          if (!member) {
+            setSession(null);
+            setPendingEmail(firebaseUser.email || 'Unknown email');
+            setPendingReason('uninvited');
+          } else if (!member.active) {
+            setSession(null);
+            setPendingEmail(member.email);
+            setPendingReason('locked');
+          } else {
+            clearPersistedSession();
+            const nextSess = memberToSession(member);
+            setSession(nextSess);
+            setPendingEmail(null);
+            setPendingReason(null);
+            setView((prev) => {
+              if (nextSess.role === 'staff') {
+                return prev === 'pos' || prev === 'inventory' || prev === 'sales' || prev === 'expenses'
+                  ? prev
+                  : 'pos';
+              }
+              return prev;
+            });
+          }
+        } catch (err) {
+          console.error('Auth resolution failed:', err);
+          setSession(null);
+          setPendingEmail(firebaseUser.email || null);
+          setPendingReason('uninvited');
+        } finally {
+          setAuthReady(true);
+        }
+      })();
+    });
+    return unsubscribe;
+  }, []);
+
+  // Keep clock updated
   useEffect(() => {
     const timer = window.setInterval(() => {
       setNowIso(new Date().toISOString());
@@ -139,39 +210,214 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, []);
 
-  useEffect(() => {
-    lastInvoiceSeqRef.current = Math.max(
-      lastInvoiceSeqRef.current,
-      db.lastInvoiceSeq ?? 0,
-      getMaxSequence('WM', db.sales.map((s) => s.invoiceNo)),
-    );
-    lastRepairSeqRef.current = Math.max(
-      lastRepairSeqRef.current,
-      db.lastRepairSeq ?? 0,
-      getMaxSequence('RP', db.repairs.map((r) => r.ticketNo)),
-    );
-    saveDatabase(db);
-  }, [db]);
+  // Real-time Firestore subscriptions (strictly gated on authReady + active session, bounded & role-scoped)
+  const sessionUid = session?.userId ?? null;
+  const sessionRole = session?.role ?? null;
+  const sessionBranch = session?.branch ?? null;
 
-  // Real-time sync across open shop tabs (e.g. Owner tab -> Shop 1 / Shop 2 tabs)
   useEffect(() => {
-    const handleStorage = (event: StorageEvent) => {
-      if (event.key !== STORAGE_KEY) return;
-      const fresh = loadDatabase();
-      setDb(fresh);
-      if (session) {
-        const latestUser = (fresh.users ?? []).find(
-          (u) => u.id === session.userId && u.active,
+    if (!authReady || !sessionUid || !sessionRole) return;
+    const ownerMode = sessionRole === 'owner';
+    const branch: ShopBranch = sessionBranch === 'branch2' ? 'branch2' : 'branch1';
+    const unsubs: Array<() => void> = [];
+
+    // Shop Settings
+    unsubs.push(
+      onSnapshot(
+        doc(firestoreDb, 'settings', 'shop'),
+        (snap) => {
+          if (snap.exists()) {
+            const data = snap.data() as ShopSettings;
+            setDb((prev) => ({
+              ...prev,
+              settings: {
+                shopName: data.shopName || prev.settings.shopName,
+                tagline: data.tagline ?? prev.settings.tagline,
+                address: data.address ?? prev.settings.address,
+                branch2Address: data.branch2Address ?? prev.settings.branch2Address,
+                defaultBranch: data.defaultBranch ?? prev.settings.defaultBranch,
+                phone: data.phone ?? prev.settings.phone,
+                receiptFooter: data.receiptFooter ?? prev.settings.receiptFooter,
+                defaultLowStock:
+                  typeof data.defaultLowStock === 'number'
+                    ? data.defaultLowStock
+                    : prev.settings.defaultLowStock,
+              },
+            }));
+          }
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.GET, 'settings/shop');
+        },
+      ),
+    );
+
+    // Counters
+    unsubs.push(
+      onSnapshot(
+        doc(firestoreDb, 'counters', 'sequences'),
+        (snap) => {
+          if (snap.exists()) {
+            const d = snap.data() as { lastInvoiceSeq?: number; lastRepairSeq?: number };
+            setDb((prev) => ({
+              ...prev,
+              lastInvoiceSeq: Number(d.lastInvoiceSeq) || 0,
+              lastRepairSeq: Number(d.lastRepairSeq) || 0,
+            }));
+          }
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.GET, 'counters/sequences');
+        },
+      ),
+    );
+
+    // Products (Owner sees all; Staff queries only their branch + 'both')
+    const productsQuery = ownerMode
+      ? query(collection(firestoreDb, 'products'), limit(500))
+      : query(
+          collection(firestoreDb, 'products'),
+          where('branch', 'in', ['both', branch]),
+          limit(500),
         );
-        if (!latestUser) {
-          clearPersistedSession();
-          setSession(null);
-        }
-      }
+    unsubs.push(
+      onSnapshot(
+        productsQuery,
+        (snap) => {
+          const items = snap.docs
+            .map((d) => d.data() as Product)
+            .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+          setDb((prev) => ({ ...prev, products: items }));
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, 'products');
+        },
+      ),
+    );
+
+    // Sales (Owner sees all; Staff queries only assigned branch)
+    const salesQuery = ownerMode
+      ? query(collection(firestoreDb, 'sales'), limit(500))
+      : query(
+          collection(firestoreDb, 'sales'),
+          where('branch', '==', branch),
+          limit(500),
+        );
+    unsubs.push(
+      onSnapshot(
+        salesQuery,
+        (snap) => {
+          const items = snap.docs
+            .map((d) => d.data() as SaleInvoice)
+            .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+          setDb((prev) => ({ ...prev, sales: items }));
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, 'sales');
+        },
+      ),
+    );
+
+    // Expenses (Owner sees all; Staff queries only assigned branch)
+    const expensesQuery = ownerMode
+      ? query(collection(firestoreDb, 'expenses'), limit(500))
+      : query(
+          collection(firestoreDb, 'expenses'),
+          where('branch', '==', branch),
+          limit(500),
+        );
+    unsubs.push(
+      onSnapshot(
+        expensesQuery,
+        (snap) => {
+          const items = snap.docs
+            .map((d) => d.data() as ShopExpense)
+            .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
+          setDb((prev) => ({ ...prev, expenses: items }));
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, 'expenses');
+        },
+      ),
+    );
+
+    // Customers (both Owner & Staff read for POS checkout)
+    unsubs.push(
+      onSnapshot(
+        query(collection(firestoreDb, 'customers'), limit(500)),
+        (snap) => {
+          const items = snap.docs
+            .map((d) => d.data() as Customer)
+            .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+          setDb((prev) => ({ ...prev, customers: items }));
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, 'customers');
+        },
+      ),
+    );
+
+    // Owner-only collections
+    if (ownerMode) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(firestoreDb, 'repairs'), limit(300)),
+          (snap) => {
+            const items = snap.docs
+              .map((d) => d.data() as RepairTicket)
+              .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+            setDb((prev) => ({ ...prev, repairs: items }));
+          },
+          (error) => {
+            handleFirestoreError(error, OperationType.LIST, 'repairs');
+          },
+        ),
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(firestoreDb, 'priceHistory'), limit(500)),
+          (snap) => {
+            const items = snap.docs
+              .map((d) => d.data() as NonNullable<ShopDatabase['priceHistory']>[number])
+              .sort((a, b) => (b.changedAt || '').localeCompare(a.changedAt || ''));
+            setDb((prev) => ({ ...prev, priceHistory: items }));
+          },
+          (error) => {
+            handleFirestoreError(error, OperationType.LIST, 'priceHistory');
+          },
+        ),
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(firestoreDb, 'members'), limit(100)),
+          (snap) => {
+            setCloudMembers(snap.docs.map((d) => d.data() as CloudMember));
+          },
+          (error) => {
+            handleFirestoreError(error, OperationType.LIST, 'members');
+          },
+        ),
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(firestoreDb, 'staffInvites'), limit(100)),
+          (snap) => {
+            setStaffInvites(snap.docs.map((d) => d.data() as StaffInvite));
+          },
+          (error) => {
+            handleFirestoreError(error, OperationType.LIST, 'staffInvites');
+          },
+        ),
+      );
+    } else {
+      setCloudMembers([]);
+      setStaffInvites([]);
+    }
+
+    return () => {
+      for (const unsub of unsubs) unsub();
     };
-    window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
-  }, [session]);
+  }, [authReady, sessionUid, sessionRole, sessionBranch]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -215,225 +461,119 @@ export default function App() {
     navigateToInventory({ stockFilter: 'all', search: q });
   };
 
-  // --- Auth & Account handlers ---
-  const handleCreateInitialOwner = (owner: UserAccount, remember: boolean) => {
-    if ((db.users ?? []).some((u) => u.role === 'owner' && u.active)) return;
-    setDb((prev) => {
-      if ((prev.users ?? []).some((u) => u.role === 'owner' && u.active)) return prev;
-      return {
-        ...prev,
-        users: [...(prev.users ?? []), owner],
-      };
-    });
-    if (remember) {
-      savePersistedSession(owner);
-    } else {
-      clearPersistedSession();
+  const handleCloudError = (err: unknown) => {
+    const message = err instanceof Error ? err.message : '';
+    if (message.includes('Quota exceeded')) {
+      showToast(
+        t(
+          lang,
+          'နေ့စဉ် Firebase Quota ပြည့်သွားပါပြီ။ မနက်ဖြန်တွင် ပြန်လည်အသုံးပြုနိုင်ပါမည်။',
+          'Daily Firestore quota exceeded. Quota resets tomorrow (midnight Pacific).',
+        ),
+      );
+      return;
     }
-    setSession(createSessionFromUser(owner));
-    setView('dashboard');
-    showToast(t(lang, 'Owner အကောင့် ဖန်တီးပြီး ဝင်ရောက်ပြီးပါပြီ။', 'Owner account created & signed in.'));
+    showToast(t(lang, 'Cloud သိမ်းဆည်းမှု မအောင်မြင်ပါ။', 'Cloud sync error. Please try again.'));
+    console.error(err);
   };
 
-  const handleLoginSuccess = (user: UserAccount, remember: boolean) => {
-    const loginTime = new Date().toISOString();
-    setDb((prev) => ({
-      ...prev,
-      users: (prev.users ?? []).map((u) =>
-        u.id === user.id ? { ...u, lastLoginAt: loginTime } : u,
-      ),
-    }));
-    if (remember) {
-      savePersistedSession(user);
-    } else {
-      clearPersistedSession();
+  // --- Auth & Team Access handlers (Firebase Google Auth + Firestore RBAC) ---
+  const handleGoogleSignIn = async (): Promise<string | null> => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+      return null;
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err ? String((err as { code: unknown }).code) : '';
+      if (code === 'auth/popup-closed-by-user') return null;
+      return t(lang, 'Google ဖြင့် ဝင်ရောက်၍ မရပါ။', 'Unable to sign in with Google.');
     }
-    const nextSession = createSessionFromUser({ ...user, lastLoginAt: loginTime });
-    setSession(nextSession);
-    setReceipt(null);
-    setMobileMenuOpen(false);
-    setView(user.role === 'owner' ? 'dashboard' : 'pos');
   };
 
   const handleLogout = () => {
     clearPersistedSession();
     setSession(null);
+    setPendingEmail(null);
+    setPendingReason(null);
     setReceipt(null);
     setMobileMenuOpen(false);
+    void signOut(auth);
   };
 
-  const handleAddUser = (user: UserAccount) => {
-    if (!isOwner) return;
-    setDb((prev) => ({ ...prev, users: [...(prev.users ?? []), user] }));
-  };
-
-  const handleToggleUserActive = (userId: string) => {
-    if (!isOwner) return;
-    if (getSavedSessionUserId() === userId) {
-      const target = (db.users ?? []).find((u) => u.id === userId);
-      if (target && target.active) {
-        clearPersistedSession();
-      }
+  const handleInviteStaff = async (payload: {
+    email: string;
+    displayName: string;
+    branch: ShopBranch;
+  }): Promise<string | null> => {
+    if (!isOwner || !session) return 'Owner access required.';
+    try {
+      await upsertStaffInviteCloud({ ...payload, createdBy: session.userId });
+      return null;
+    } catch (err) {
+      handleCloudError(err);
+      return t(lang, 'ဝန်ထမ်းဖိတ်ခေါ်မှု မအောင်မြင်ပါ။', 'Failed to authorize staff email.');
     }
-    setDb((prev) => ({
-      ...prev,
-      users: (prev.users ?? []).map((u) =>
-        u.id === userId && u.role !== 'owner' ? { ...u, active: !u.active } : u,
-      ),
-    }));
   };
 
-  const handleUpdateUserProfile = (
-    userId: string,
-    updates: {
-      displayName: string;
-      username: string;
-      passwordSalt?: string;
-      passwordHash?: string;
-    },
-  ) => {
+  const handleToggleInvite = (invite: StaffInvite) => {
     if (!isOwner) return;
-    const cleanName = updates.displayName.trim();
-    const normUser = updates.username.trim().toLowerCase();
-    if (!cleanName || !normUser) return;
+    void toggleStaffInviteCloud(invite).catch(handleCloudError);
+  };
 
-    setDb((prev) => {
-      const list = prev.users ?? [];
-      if (list.some((u) => u.id !== userId && u.username.trim().toLowerCase() === normUser)) {
-        return prev;
+  const handleDeleteInvite = (inviteId: string) => {
+    if (!isOwner) return;
+    void deleteStaffInviteCloud(inviteId)
+      .then(() => showToast(t(lang, 'အီးမေးလ်ဖိတ်ခေါ်ချက် ဖျက်ပြီးပါပြီ။', 'Authorization removed.')))
+      .catch(handleCloudError);
+  };
+
+  const handleToggleMemberActive = (member: CloudMember) => {
+    if (!isOwner) return;
+    void toggleMemberActiveCloud(member).catch(handleCloudError);
+  };
+
+  const handleUpdateMemberName = async (
+    memberId: string,
+    displayName: string,
+  ): Promise<string | null> => {
+    if (!isOwner) return 'Owner access required.';
+    try {
+      await updateMemberDisplayNameCloud(memberId, displayName);
+      if (session && session.userId === memberId) {
+        setSession({ ...session, displayName });
       }
-      return {
-        ...prev,
-        users: list.map((u) =>
-          u.id === userId
-            ? {
-                ...u,
-                displayName: cleanName,
-                username: normUser,
-                ...(updates.passwordSalt && updates.passwordHash
-                  ? {
-                      passwordSalt: updates.passwordSalt,
-                      passwordHash: updates.passwordHash,
-                    }
-                  : {}),
-              }
-            : u,
-        ),
-      };
-    });
-    setSession((prev) =>
-      prev && prev.userId === userId
-        ? { ...prev, displayName: cleanName, username: normUser }
-        : prev,
-    );
+      return null;
+    } catch (err) {
+      handleCloudError(err);
+      return t(lang, 'အမည်ပြင်ဆင်၍ မရပါ။', 'Failed to update display name.');
+    }
   };
 
-  const handleDeleteUser = (userId: string) => {
+  const handleDeleteMember = (memberId: string) => {
     if (!isOwner) return;
-    if (getSavedSessionUserId() === userId) {
-      clearPersistedSession();
-    }
-    setDb((prev) => ({
-      ...prev,
-      users: (prev.users ?? []).filter((u) => !(u.id === userId && u.role !== 'owner')),
-    }));
-    showToast(t(lang, 'အကောင့် ဖျက်ပြီးပါပြီ။', 'Account deleted.'));
+    void deleteMemberCloud(memberId)
+      .then(() => showToast(t(lang, 'ဝန်ထမ်းအကောင့် ဖယ်ရှားပြီးပါပြီ။', 'Staff account removed.')))
+      .catch(handleCloudError);
   };
 
   // --- Inventory handlers (Owner only) ---
-  const handleAddProduct = (
-    data: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>,
-  ) => {
+  const handleAddProduct = (data: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>) => {
     if (!isOwner) return;
-    const now = new Date().toISOString();
-    const newProduct: Product = {
-      ...data,
-      id: generateId('PRD'),
-      stockInDate: data.stockInDate ?? now,
-      createdAt: now,
-      updatedAt: now,
-    };
-    setDb((prev) => ({ ...prev, products: [newProduct, ...prev.products] }));
-    showToast(t(lang, 'ကုန်ပစ္စည်းအသစ် ထည့်ပြီးပါပြီ။', 'Product added to inventory.'));
+    void addProductCloud(data)
+      .then(() => showToast(t(lang, 'ကုန်ပစ္စည်းအသစ် ထည့်ပြီးပါပြီ။', 'Product added to cloud inventory.')))
+      .catch(handleCloudError);
   };
 
   const handleUpdateProduct = (updated: Product) => {
-    if (!isOwner) return;
-    const now = new Date().toISOString();
-    const targetSkuNorm = updated.sku.trim().toLowerCase();
-    setDb((prev) => {
-      const existing = prev.products.find((p) => p.id === updated.id);
-      const priceChanged =
-        existing &&
-        (existing.costPrice !== updated.costPrice || existing.sellPrice !== updated.sellPrice);
-      const newEntries: PriceChangeEntry[] = [];
-      const nextProducts = prev.products.map((p) => {
-        if (p.id === updated.id) {
-          if (priceChanged && existing) {
-            newEntries.push({
-              id: generateId('PRC'),
-              productId: updated.id,
-              sku: updated.sku,
-              productName: updated.name,
-              branch: updated.branch ?? 'both',
-              oldCostPrice: existing.costPrice,
-              newCostPrice: updated.costPrice,
-              oldSellPrice: existing.sellPrice,
-              newSellPrice: updated.sellPrice,
-              reason: t(lang, 'Inventory မှ ပြင်ဆင်မှု', 'Edited in Inventory'),
-              changedByUserId: session?.userId,
-              changedByName: session?.displayName,
-              changedAt: now,
-            });
-          }
-          return {
-            ...updated,
-            stockInDate: updated.stockInDate ?? p.stockInDate ?? p.createdAt,
-            lastSoldAt: updated.lastSoldAt ?? p.lastSoldAt,
-            updatedAt: now,
-          };
-        }
-        // Keep identical SKU priced consistently across all branches
-        if (
-          priceChanged &&
-          targetSkuNorm &&
-          p.sku.trim().toLowerCase() === targetSkuNorm &&
-          (p.costPrice !== updated.costPrice || p.sellPrice !== updated.sellPrice)
-        ) {
-          newEntries.push({
-            id: generateId('PRC'),
-            productId: p.id,
-            sku: p.sku,
-            productName: p.name,
-            branch: p.branch ?? 'both',
-            oldCostPrice: p.costPrice,
-            newCostPrice: updated.costPrice,
-            oldSellPrice: p.sellPrice,
-            newSellPrice: updated.sellPrice,
-            reason: t(lang, 'SKU တူ ဆိုင်ခွဲအားလုံး အလိုလျှောက် ညှိမှု', 'Auto-synced across branches by SKU'),
-            changedByUserId: session?.userId,
-            changedByName: session?.displayName,
-            changedAt: now,
-          });
-          return {
-            ...p,
-            costPrice: updated.costPrice,
-            sellPrice: updated.sellPrice,
-            updatedAt: now,
-          };
-        }
-        return p;
-      });
-      return {
-        ...prev,
-        products: nextProducts,
-        priceHistory:
-          newEntries.length > 0
-            ? [...newEntries, ...(prev.priceHistory ?? [])]
-            : (prev.priceHistory ?? []),
-      };
-    });
-    showToast(t(lang, 'ကုန်ပစ္စည်းအချက်အလက် ပြင်ဆင်ပြီးပါပြီ။', 'Product updated.'));
+    if (!isOwner || !session) return;
+    void updateProductWithSkuSyncCloud(
+      updated,
+      db.products,
+      session,
+      t(lang, 'Inventory မှ ပြင်ဆင်မှု', 'Edited in Inventory'),
+    )
+      .then(() => showToast(t(lang, 'ကုန်ပစ္စည်းအချက်အလက် ပြင်ဆင်ပြီးပါပြီ။', 'Product updated across all shops.')))
+      .catch(handleCloudError);
   };
 
   const handleApplyPriceUpdates = (
@@ -442,112 +582,46 @@ export default function App() {
     syncBySku = true,
   ) => {
     if (!isOwner || !session || updates.length === 0) return;
-    const now = new Date().toISOString();
-    const updateMap = new Map(updates.map((u) => [u.productId, u]));
-    let changedCount = 0;
-    setDb((prev) => {
-      const skuPriceMap = new Map<string, { costPrice: number; sellPrice: number }>();
-      if (syncBySku) {
-        for (const p of prev.products) {
-          const u = updateMap.get(p.id);
-          if (!u) continue;
-          const normSku = p.sku.trim().toLowerCase();
-          if (normSku) {
-            skuPriceMap.set(normSku, {
-              costPrice: Math.max(0, Math.round(u.costPrice)),
-              sellPrice: Math.max(0, Math.round(u.sellPrice)),
-            });
-          }
-        }
-      }
-      const newEntries: PriceChangeEntry[] = [];
-      const nextProducts = prev.products.map((p) => {
-        const direct = updateMap.get(p.id);
-        const normSku = p.sku.trim().toLowerCase();
-        const synced = !direct && syncBySku && normSku ? skuPriceMap.get(normSku) : undefined;
-        const target = direct ?? synced;
-        if (!target) return p;
-        const nextCost = Math.max(0, Math.round(target.costPrice));
-        const nextSell = Math.max(0, Math.round(target.sellPrice));
-        if (nextCost === p.costPrice && nextSell === p.sellPrice) return p;
-        changedCount += 1;
-        newEntries.push({
-          id: generateId('PRC'),
-          productId: p.id,
-          sku: p.sku,
-          productName: p.name,
-          branch: p.branch ?? 'both',
-          oldCostPrice: p.costPrice,
-          newCostPrice: nextCost,
-          oldSellPrice: p.sellPrice,
-          newSellPrice: nextSell,
-          reason:
-            reason.trim() ||
-            (synced
-              ? t(lang, 'SKU တူ ဆိုင်ခွဲအားလုံး အလိုလျှောက် ညှိမှု', 'Auto-synced across branches by SKU')
-              : undefined),
-          changedByUserId: session.userId,
-          changedByName: session.displayName,
-          changedAt: now,
-        });
-        return {
-          ...p,
-          costPrice: nextCost,
-          sellPrice: nextSell,
-          updatedAt: now,
-        };
-      });
-      if (newEntries.length === 0) return prev;
-      return {
-        ...prev,
-        products: nextProducts,
-        priceHistory: [...newEntries, ...(prev.priceHistory ?? [])],
-      };
-    });
-    showToast(
-      t(
-        lang,
-        `ဈေးနှုန်း ${changedCount || updates.length} မျိုးကို ဆိုင်ခွဲအားလုံးတွင် update လုပ်ပြီးပါပြီ။`,
-        `Updated prices for ${changedCount || updates.length} product(s) across all shops.`,
-      ),
-    );
+    void applyBulkPriceUpdatesCloud(updates, db.products, session, reason, syncBySku)
+      .then((count) => {
+        showToast(
+          t(
+            lang,
+            `ဈေးနှုန်း ${count || updates.length} မျိုးကို ဆိုင်ခွဲအားလုံးတွင် update လုပ်ပြီးပါပြီ။`,
+            `Updated prices for ${count || updates.length} product(s) across all shops.`,
+          ),
+        );
+      })
+      .catch(handleCloudError);
   };
 
   const handleDeleteProduct = (productId: string) => {
     if (!isOwner) return;
-    setDb((prev) => ({
-      ...prev,
-      products: prev.products.filter((p) => p.id !== productId),
-    }));
-    showToast(t(lang, 'ကုန်ပစ္စည်း ဖျက်ပြီးပါပြီ။', 'Product deleted.'));
+    void deleteProductCloud(productId)
+      .then(() => showToast(t(lang, 'ကုန်ပစ္စည်း ဖျက်ပြီးပါပြီ။', 'Product deleted.')))
+      .catch(handleCloudError);
   };
 
   const handleAdjustStock = (productId: string, delta: number) => {
     if (!isOwner) return;
-    setDb((prev) => ({
-      ...prev,
-      products: prev.products.map((p) =>
-        p.id === productId
-          ? {
-              ...p,
-              stock: Math.max(0, p.stock + delta),
-              updatedAt: new Date().toISOString(),
-            }
-          : p,
-      ),
-    }));
+    const target = db.products.find((p) => p.id === productId);
+    if (!target) return;
+    void adjustProductStockCloud(target, delta).catch(handleCloudError);
   };
 
   const handleQuickRestock = (product: Product, qtyToAdd: number) => {
     if (!isOwner || qtyToAdd <= 0) return;
-    handleAdjustStock(product.id, qtyToAdd);
-    showToast(
-      t(
-        lang,
-        `${product.name} (+${qtyToAdd}) လက်ကျန်ဖြည့်ပြီးပါပြီ။`,
-        `Restocked ${product.name} (+${qtyToAdd}).`,
-      ),
-    );
+    void adjustProductStockCloud(product, qtyToAdd)
+      .then(() =>
+        showToast(
+          t(
+            lang,
+            `${product.name} (+${qtyToAdd}) လက်ကျန်ဖြည့်ပြီးပါပြီ။`,
+            `Restocked ${product.name} (+${qtyToAdd}).`,
+          ),
+        ),
+      )
+      .catch(handleCloudError);
   };
 
   // --- Customer handlers (Owner only) ---
@@ -558,29 +632,26 @@ export default function App() {
       id: generateId('CUS'),
       createdAt: new Date().toISOString(),
     };
-    setDb((prev) => ({ ...prev, customers: [created, ...prev.customers] }));
-    showToast(t(lang, 'ဖောက်သည်အသစ် ထည့်ပြီးပါပြီ။', 'Customer added.'));
+    void saveCustomerCloud(created)
+      .then(() => showToast(t(lang, 'ဖောက်သည်အသစ် ထည့်ပြီးပါပြီ။', 'Customer added.')))
+      .catch(handleCloudError);
   };
 
   const handleUpdateCustomer = (updated: Customer) => {
     if (!isOwner) return;
-    setDb((prev) => ({
-      ...prev,
-      customers: prev.customers.map((c) => (c.id === updated.id ? updated : c)),
-    }));
-    showToast(t(lang, 'ဖောက်သည်အချက်အလက် ပြင်ဆင်ပြီးပါပြီ။', 'Customer updated.'));
+    void saveCustomerCloud(updated)
+      .then(() => showToast(t(lang, 'ဖောက်သည်အချက်အလက် ပြင်ဆင်ပြီးပါပြီ။', 'Customer updated.')))
+      .catch(handleCloudError);
   };
 
   const handleDeleteCustomer = (customerId: string) => {
     if (!isOwner) return;
-    setDb((prev) => ({
-      ...prev,
-      customers: prev.customers.filter((c) => c.id !== customerId),
-    }));
-    showToast(t(lang, 'ဖောက်သည်မှတ်တမ်း ဖျက်ပြီးပါပြီ။', 'Customer removed.'));
+    void deleteCustomerCloud(customerId)
+      .then(() => showToast(t(lang, 'ဖောက်သည်မှတ်တမ်း ဖျက်ပြီးပါပြီ။', 'Customer removed.')))
+      .catch(handleCloudError);
   };
 
-  // --- POS checkout handler ---
+  // --- POS checkout handler (Owner & Branch-Locked Staff) ---
   const handleCompleteSale = (payload: {
     items: CartItem[];
     branch: ShopBranch;
@@ -598,238 +669,91 @@ export default function App() {
   }) => {
     if (!session) return;
     const effectiveBranch: ShopBranch = lockedBranch ?? payload.branch;
-    const allowedItems = (lockedBranch
-      ? payload.items.filter((item) => {
-          const matched = db.products.find((p) => p.id === item.productId);
-          return !matched || isProductVisibleToBranch(matched, lockedBranch);
-        })
-      : payload.items
+    const allowedItems = (
+      lockedBranch
+        ? payload.items.filter((item) => {
+            const matched = db.products.find((p) => p.id === item.productId);
+            return !matched || isProductVisibleToBranch(matched, lockedBranch);
+          })
+        : payload.items
     ).map((item) => {
-      // Always enforce authoritative latest prices from current inventory
+      // Enforce authoritative latest prices from live synced Firestore products
       const normSku = item.sku.trim().toLowerCase();
       const latest =
         db.products.find((p) => p.id === item.productId) ??
         (normSku ? db.products.find((p) => p.sku.trim().toLowerCase() === normSku) : undefined);
       if (!latest) return { ...item };
-      return {
-        ...item,
-        unitPrice: latest.sellPrice,
-        costPrice: latest.costPrice,
-      };
+      return { ...item, unitPrice: latest.sellPrice, costPrice: latest.costPrice };
     });
     if (allowedItems.length === 0) return;
 
-    const subtotal = allowedItems.reduce((sum, i) => sum + i.unitPrice * i.qty, 0);
-    const costTotal = allowedItems.reduce((sum, i) => sum + i.costPrice * i.qty, 0);
-    const safeDiscount = Math.min(subtotal, Math.max(0, payload.discount));
-    const total = Math.max(0, subtotal - safeDiscount);
-    const { code: invoiceNo, seq: invoiceSeq } = nextUniqueSequence(
-      'WM',
-      db.sales.map((s) => s.invoiceNo),
-      lastInvoiceSeqRef.current,
-    );
-    lastInvoiceSeqRef.current = invoiceSeq;
-    const saleTimestamp = new Date().toISOString();
-    const invoice: SaleInvoice = {
-      id: generateId('INV'),
-      invoiceNo,
-      branch: effectiveBranch,
-      createdAt: saleTimestamp,
-      customerId: payload.customerId,
-      customerName: payload.customerName,
-      customerPhone: payload.customerPhone,
-      items: allowedItems.map((i) => ({ ...i })),
-      subtotal,
-      discount: safeDiscount,
-      total,
-      costTotal,
-      paymentMethod: payload.paymentMethod,
-      payments: payload.payments,
-      cashAmount: payload.cashAmount,
-      payAmount: payload.payAmount,
-      amountReceived: Math.max(payload.amountReceived, total),
-      changeAmount:
-        payload.changeAmount !== undefined
-          ? Math.max(0, payload.amountReceived - total)
-          : Math.max(0, payload.amountReceived - total),
-      note: payload.note,
-      status: 'completed',
-      soldByUserId: session.userId,
-      soldByUsername: session.username,
-      soldByName: session.displayName,
-    };
-
-    setDb((prev) => {
-      const qtyById = new Map<string, number>();
-      const soldSkus = new Set<string>();
-      for (const item of allowedItems) {
-        qtyById.set(item.productId, (qtyById.get(item.productId) ?? 0) + item.qty);
-        const normSku = item.sku.trim().toLowerCase();
-        if (normSku) soldSkus.add(normSku);
-      }
-      const nextProducts = prev.products.map((p) => {
-        const deducted = qtyById.get(p.id);
-        const normProductSku = p.sku.trim().toLowerCase();
-        const skuMatched = Boolean(normProductSku && soldSkus.has(normProductSku));
-        if (!deducted && !skuMatched) return p;
-        return {
-          ...p,
-          stock: deducted ? Math.max(0, p.stock - deducted) : p.stock,
-          lastSoldAt: saleTimestamp,
-          updatedAt: saleTimestamp,
+    void (async () => {
+      try {
+        const { code: invoiceNo } = await allocateSequenceCloud(
+          'invoice',
+          db.sales.map((s) => s.invoiceNo),
+        );
+        const subtotal = allowedItems.reduce((sum, i) => sum + i.unitPrice * i.qty, 0);
+        const costTotal = allowedItems.reduce((sum, i) => sum + i.costPrice * i.qty, 0);
+        const safeDiscount = Math.min(subtotal, Math.max(0, payload.discount));
+        const total = Math.max(0, subtotal - safeDiscount);
+        const amountReceived = Math.max(payload.amountReceived, total);
+        const invoice: SaleInvoice = {
+          id: generateId('INV'),
+          invoiceNo,
+          branch: effectiveBranch,
+          createdAt: new Date().toISOString(),
+          customerId: payload.customerId,
+          customerName: payload.customerName,
+          customerPhone: payload.customerPhone,
+          items: allowedItems.map((i) => ({ ...i })),
+          subtotal,
+          discount: safeDiscount,
+          total,
+          costTotal,
+          paymentMethod: payload.paymentMethod,
+          payments: payload.payments,
+          cashAmount: payload.cashAmount,
+          payAmount: payload.payAmount,
+          amountReceived,
+          changeAmount: Math.max(0, amountReceived - total),
+          note: payload.note,
+          status: 'completed',
+          soldByUserId: session.userId,
+          soldByUsername: session.username,
+          soldByName: session.displayName,
         };
-      });
-      return {
-        ...prev,
-        products: nextProducts,
-        sales: [invoice, ...prev.sales],
-        settings: isOwner
-          ? { ...prev.settings, defaultBranch: effectiveBranch }
-          : prev.settings,
-        lastInvoiceSeq: Math.max(prev.lastInvoiceSeq ?? 0, invoiceSeq),
-      };
-    });
-
-    setReceipt({ type: 'sale', invoice });
-    showToast(
-      t(lang, `ဘောင်ချာ ${invoiceNo} သိမ်းဆည်းပြီးပါပြီ။`, `Invoice ${invoiceNo} completed.`),
-    );
+        await completeSaleCloud(invoice, db.products, isOwner);
+        setReceipt({ type: 'sale', invoice });
+        showToast(
+          t(lang, `ဘောင်ချာ ${invoiceNo} သိမ်းဆည်းပြီးပါပြီ။`, `Invoice ${invoiceNo} completed.`),
+        );
+      } catch (err) {
+        handleCloudError(err);
+      }
+    })();
   };
 
   const handleVoidInvoice = (invoiceId: string) => {
     if (!isOwner) return;
-    setDb((prev) => {
-      const target = prev.sales.find((s) => s.id === invoiceId);
-      if (!target || target.status === 'voided') return prev;
-      const restoreMap = new Map<string, number>();
-      const affectedSkus = new Set<string>();
-      for (const item of target.items) {
-        restoreMap.set(
-          item.productId,
-          (restoreMap.get(item.productId) ?? 0) + item.qty,
-        );
-        const normSku = item.sku.trim().toLowerCase();
-        if (normSku) affectedSkus.add(normSku);
-      }
-      const nextSales = prev.sales.map((s) =>
-        s.id === invoiceId ? { ...s, status: 'voided' as const } : s,
-      );
-      const latestSoldBySku = new Map<string, string>();
-      const latestSoldById = new Map<string, string>();
-      for (const sale of nextSales) {
-        if (sale.status !== 'completed') continue;
-        for (const item of sale.items) {
-          const normSku = item.sku.trim().toLowerCase();
-          if (normSku) {
-            const prevDate = latestSoldBySku.get(normSku);
-            if (!prevDate || sale.createdAt > prevDate) {
-              latestSoldBySku.set(normSku, sale.createdAt);
-            }
-          }
-          const prevIdDate = latestSoldById.get(item.productId);
-          if (!prevIdDate || sale.createdAt > prevIdDate) {
-            latestSoldById.set(item.productId, sale.createdAt);
-          }
-        }
-      }
-      const now = new Date().toISOString();
-      return {
-        ...prev,
-        products: prev.products.map((p) => {
-          const add = restoreMap.get(p.id);
-          const normProductSku = p.sku.trim().toLowerCase();
-          const skuAffected = Boolean(normProductSku && affectedSkus.has(normProductSku));
-          if (!add && !skuAffected) return p;
-          const nextLastSold =
-            (normProductSku ? latestSoldBySku.get(normProductSku) : undefined) ??
-            latestSoldById.get(p.id);
-          return {
-            ...p,
-            stock: add ? p.stock + add : p.stock,
-            lastSoldAt: nextLastSold,
-            updatedAt: now,
-          };
-        }),
-        sales: nextSales,
-      };
-    });
-    showToast(t(lang, 'ဘောင်ချာပယ်ဖျက်ပြီး လက်ကျန်ပြန်သွင်းပြီးပါပြီ။', 'Invoice voided and restocked.'));
+    void voidSaleCloud(invoiceId, db.sales, db.products)
+      .then(() =>
+        showToast(
+          t(lang, 'ဘောင်ချာပယ်ဖျက်ပြီး လက်ကျန်ပြန်သွင်းပြီးပါပြီ။', 'Invoice voided and restocked.'),
+        ),
+      )
+      .catch(handleCloudError);
   };
 
   const handleUpdateSale = (updated: SaleInvoice) => {
     if (!isOwner) return;
-    setDb((prev) => {
-      const oldInvoice = prev.sales.find((s) => s.id === updated.id);
-      if (!oldInvoice) return prev;
-
-      const stockDeltaById = new Map<string, number>();
-      const affectedSkus = new Set<string>();
-
-      if (oldInvoice.status === 'completed') {
-        for (const item of oldInvoice.items) {
-          stockDeltaById.set(
-            item.productId,
-            (stockDeltaById.get(item.productId) ?? 0) + Math.max(0, Math.round(item.qty || 0)),
-          );
-          const normSku = item.sku.trim().toLowerCase();
-          if (normSku) affectedSkus.add(normSku);
-        }
-      }
-      if (updated.status === 'completed') {
-        for (const item of updated.items) {
-          stockDeltaById.set(
-            item.productId,
-            (stockDeltaById.get(item.productId) ?? 0) - Math.max(0, Math.round(item.qty || 0)),
-          );
-          const normSku = item.sku.trim().toLowerCase();
-          if (normSku) affectedSkus.add(normSku);
-        }
-      }
-
-      const nextSales = prev.sales.map((s) => (s.id === updated.id ? updated : s));
-      const latestSoldBySku = new Map<string, string>();
-      const latestSoldById = new Map<string, string>();
-      for (const sale of nextSales) {
-        if (sale.status !== 'completed') continue;
-        for (const item of sale.items) {
-          const normSku = item.sku.trim().toLowerCase();
-          if (normSku) {
-            const prevDate = latestSoldBySku.get(normSku);
-            if (!prevDate || sale.createdAt > prevDate) {
-              latestSoldBySku.set(normSku, sale.createdAt);
-            }
-          }
-          const prevIdDate = latestSoldById.get(item.productId);
-          if (!prevIdDate || sale.createdAt > prevIdDate) {
-            latestSoldById.set(item.productId, sale.createdAt);
-          }
-        }
-      }
-
-      const now = new Date().toISOString();
-      return {
-        ...prev,
-        products: prev.products.map((p) => {
-          const delta = stockDeltaById.get(p.id) ?? 0;
-          const normProductSku = p.sku.trim().toLowerCase();
-          const skuAffected = Boolean(normProductSku && affectedSkus.has(normProductSku));
-          if (delta === 0 && !skuAffected && !stockDeltaById.has(p.id)) return p;
-          const nextLastSold =
-            (normProductSku ? latestSoldBySku.get(normProductSku) : undefined) ??
-            latestSoldById.get(p.id);
-          return {
-            ...p,
-            stock: Math.max(0, p.stock + delta),
-            lastSoldAt: nextLastSold,
-            updatedAt: now,
-          };
-        }),
-        sales: nextSales,
-      };
-    });
-    showToast(
-      t(lang, `ဘောင်ချာ ${updated.invoiceNo} ပြင်ဆင်ပြီးပါပြီ။`, `Invoice ${updated.invoiceNo} updated.`),
-    );
+    void updateSaleCloud(updated, db.sales, db.products)
+      .then(() =>
+        showToast(
+          t(lang, `ဘောင်ချာ ${updated.invoiceNo} ပြင်ဆင်ပြီးပါပြီ။`, `Invoice ${updated.invoiceNo} updated.`),
+        ),
+      )
+      .catch(handleCloudError);
   };
 
   // --- Repair handlers (Owner only) ---
@@ -837,50 +761,50 @@ export default function App() {
     data: Omit<RepairTicket, 'id' | 'ticketNo' | 'createdAt' | 'updatedAt'>,
   ) => {
     if (!isOwner) return;
-    const now = new Date().toISOString();
-    const { code: ticketNo, seq: repairSeq } = nextUniqueSequence(
-      'RP',
-      db.repairs.map((r) => r.ticketNo),
-      lastRepairSeqRef.current,
-    );
-    lastRepairSeqRef.current = repairSeq;
-    const ticket: RepairTicket = {
-      ...data,
-      id: generateId('REP'),
-      ticketNo,
-      createdAt: now,
-      updatedAt: now,
-    };
-    setDb((prev) => ({
-      ...prev,
-      repairs: [ticket, ...prev.repairs],
-      lastRepairSeq: Math.max(prev.lastRepairSeq ?? 0, repairSeq),
-    }));
-    setReceipt({ type: 'repair', ticket });
-    showToast(
-      t(lang, `ပြုပြင်ရေး ${ticket.ticketNo} လက်ခံပြီးပါပြီ။`, `Repair ticket ${ticket.ticketNo} created.`),
-    );
+    void (async () => {
+      try {
+        const now = new Date().toISOString();
+        const { code: ticketNo } = await allocateSequenceCloud(
+          'repair',
+          db.repairs.map((r) => r.ticketNo),
+        );
+        const ticket: RepairTicket = {
+          ...data,
+          id: generateId('REP'),
+          ticketNo,
+          createdAt: now,
+          updatedAt: now,
+        };
+        await saveRepairCloud(ticket);
+        setReceipt({ type: 'repair', ticket });
+        showToast(
+          t(
+            lang,
+            `ပြုပြင်ရေး ${ticket.ticketNo} လက်ခံပြီးပါပြီ။`,
+            `Repair ticket ${ticket.ticketNo} created.`,
+          ),
+        );
+      } catch (err) {
+        handleCloudError(err);
+      }
+    })();
   };
 
   const handleUpdateRepair = (updated: RepairTicket) => {
     if (!isOwner) return;
-    setDb((prev) => ({
-      ...prev,
-      repairs: prev.repairs.map((r) => (r.id === updated.id ? updated : r)),
-    }));
-    showToast(t(lang, 'ပြုပြင်ရေးအခြေအနေ ပြင်ဆင်ပြီးပါပြီ။', 'Repair ticket updated.'));
+    void saveRepairCloud({ ...updated, updatedAt: new Date().toISOString() })
+      .then(() => showToast(t(lang, 'ပြုပြင်ရေးအခြေအနေ ပြင်ဆင်ပြီးပါပြီ။', 'Repair ticket updated.')))
+      .catch(handleCloudError);
   };
 
   const handleDeleteRepair = (ticketId: string) => {
     if (!isOwner) return;
-    setDb((prev) => ({
-      ...prev,
-      repairs: prev.repairs.filter((r) => r.id !== ticketId),
-    }));
-    showToast(t(lang, 'ပြုပြင်ရေးမှတ်တမ်း ဖျက်ပြီးပါပြီ။', 'Repair ticket deleted.'));
+    void deleteRepairCloud(ticketId)
+      .then(() => showToast(t(lang, 'ပြုပြင်ရေးမှတ်တမ်း ဖျက်ပြီးပါပြီ။', 'Repair ticket deleted.')))
+      .catch(handleCloudError);
   };
 
-  // --- Expense handlers (Owner has full control across both branches; Staff record only for assigned branch) ---
+  // --- Expense handlers (Owner full control across both branches; Staff add only for assigned branch) ---
   const handleAddExpense = (
     data: Omit<
       ShopExpense,
@@ -894,11 +818,10 @@ export default function App() {
   ) => {
     if (!session) return;
     if (!isOwner && !lockedBranch) return;
-    const effectiveBranch: ShopBranch = isOwner ? data.branch : (lockedBranch as ShopBranch);
     const now = new Date().toISOString();
     const created: ShopExpense = {
       ...data,
-      branch: effectiveBranch,
+      branch: isOwner ? data.branch : (lockedBranch as ShopBranch),
       id: generateId('EXP'),
       recordedByUserId: session.userId,
       recordedByUsername: session.username,
@@ -906,77 +829,44 @@ export default function App() {
       createdAt: now,
       updatedAt: now,
     };
-    setDb((prev) => ({
-      ...prev,
-      expenses: [created, ...(prev.expenses ?? [])],
-    }));
-    showToast(t(lang, 'ကုန်ကျစရိတ် မှတ်တမ်းတင်ပြီးပါပြီ။', 'Expense entry recorded.'));
+    void addExpenseCloud(created)
+      .then(() => showToast(t(lang, 'ကုန်ကျစရိတ် မှတ်တမ်းတင်ပြီးပါပြီ။', 'Expense entry recorded.')))
+      .catch(handleCloudError);
   };
 
   const handleUpdateExpense = (updated: ShopExpense) => {
     if (!isOwner) return;
-    const now = new Date().toISOString();
-    setDb((prev) => ({
-      ...prev,
-      expenses: (prev.expenses ?? []).map((e) =>
-        e.id === updated.id ? { ...updated, updatedAt: now } : e,
-      ),
-    }));
-    showToast(t(lang, 'ကုန်ကျစရိတ် ပြင်ဆင်ပြီးပါပြီ။', 'Expense updated.'));
+    void updateExpenseCloud(updated)
+      .then(() => showToast(t(lang, 'ကုန်ကျစရိတ် ပြင်ဆင်ပြီးပါပြီ။', 'Expense updated.')))
+      .catch(handleCloudError);
   };
 
   const handleDeleteExpense = (expenseId: string) => {
     if (!isOwner) return;
-    setDb((prev) => ({
-      ...prev,
-      expenses: (prev.expenses ?? []).filter((e) => e.id !== expenseId),
-    }));
-    showToast(t(lang, 'ကုန်ကျစရိတ် ဖျက်ပြီးပါပြီ။', 'Expense deleted.'));
+    void deleteExpenseCloud(expenseId)
+      .then(() => showToast(t(lang, 'ကုန်ကျစရိတ် ဖျက်ပြီးပါပြီ။', 'Expense deleted.')))
+      .catch(handleCloudError);
   };
 
   // --- Settings / Backup handlers (Owner only) ---
   const handleUpdateSettings = (settings: ShopSettings) => {
     if (!isOwner) return;
-    setDb((prev) => ({ ...prev, settings }));
+    void saveSettingsCloud(settings).catch(handleCloudError);
   };
 
   const handleImportDatabase = (nextDb: ShopDatabase) => {
     if (!isOwner) return;
-    const nextInvSeq = Math.max(
-      nextDb.lastInvoiceSeq ?? 0,
-      getMaxSequence('WM', nextDb.sales.map((s) => s.invoiceNo)),
-    );
-    const nextRepSeq = Math.max(
-      nextDb.lastRepairSeq ?? 0,
-      getMaxSequence('RP', nextDb.repairs.map((r) => r.ticketNo)),
-    );
-    lastInvoiceSeqRef.current = nextInvSeq;
-    lastRepairSeqRef.current = nextRepSeq;
-    setDb({
-      ...nextDb,
-      users: Array.isArray(nextDb.users) && nextDb.users.length > 0 ? nextDb.users : db.users,
-      expenses: Array.isArray(nextDb.expenses) ? nextDb.expenses : (db.expenses ?? []),
-      priceHistory: Array.isArray(nextDb.priceHistory)
-        ? nextDb.priceHistory
-        : (db.priceHistory ?? []),
-      lastInvoiceSeq: nextInvSeq,
-      lastRepairSeq: nextRepSeq,
-    });
-    showToast(t(lang, 'Backup ဒေတာ ပြန်သွင်းပြီးပါပြီ။', 'Backup restored successfully.'));
+    void importDatabaseToCloud(nextDb)
+      .then(() => showToast(t(lang, 'Backup ဒေတာ Cloud သို့ ပြန်သွင်းပြီးပါပြီ။', 'Backup restored to Firebase Cloud.')))
+      .catch(handleCloudError);
   };
 
   const handleResetDatabase = () => {
     if (!isOwner) return;
     const seed = createSeedDatabase();
-    lastInvoiceSeqRef.current = getMaxSequence('WM', seed.sales.map((s) => s.invoiceNo));
-    lastRepairSeqRef.current = getMaxSequence('RP', seed.repairs.map((r) => r.ticketNo));
-    setDb({
-      ...seed,
-      users: db.users,
-      lastInvoiceSeq: lastInvoiceSeqRef.current,
-      lastRepairSeq: lastRepairSeqRef.current,
-    });
-    showToast(t(lang, 'နမူနာဒေတာ ပြန်ထားပြီးပါပြီ။', 'Reset to sample demo data.'));
+    void importDatabaseToCloud({ ...seed, expenses: [], priceHistory: [] })
+      .then(() => showToast(t(lang, 'နမူနာဒေတာ ပြန်ထားပြီးပါပြီ။', 'Demo data loaded to Firebase Cloud.')))
+      .catch(handleCloudError);
   };
 
   const visibleProducts = useMemo(() => {
@@ -1104,14 +994,29 @@ export default function App() {
     );
   };
 
+  if (!authReady) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-white">
+        <img
+          src="/assets/winn_logo_transparent.png"
+          alt="WiNn Mobile Yangon"
+          className="h-24 w-24 object-contain opacity-90"
+        />
+        <div className="mt-5 h-5 w-5 animate-spin rounded-full border-2 border-zinc-200 border-t-orange-500" />
+      </div>
+    );
+  }
+
   if (!session) {
     return (
       <EntryGate
-        users={db.users ?? []}
         settings={db.settings}
         lang={lang}
-        onCreateInitialOwner={handleCreateInitialOwner}
-        onLoginSuccess={handleLoginSuccess}
+        pendingEmail={pendingEmail}
+        pendingReason={pendingReason}
+        authBusy={!authReady}
+        onGoogleSignIn={handleGoogleSignIn}
+        onSignOut={handleLogout}
       />
     );
   }
@@ -1486,7 +1391,9 @@ export default function App() {
             <PriceManagementView
               products={db.products}
               priceHistory={db.priceHistory ?? []}
+              defaultLowStock={db.settings.defaultLowStock}
               lang={lang}
+              onAddProduct={handleAddProduct}
               onApplyPriceUpdates={handleApplyPriceUpdates}
             />
           )}
@@ -1505,15 +1412,19 @@ export default function App() {
           {effectiveView === 'settings' && isOwner && (
             <SettingsView
               db={db}
+              members={cloudMembers}
+              invites={staffInvites}
               currentUserId={session.userId}
               lang={lang}
               onUpdateSettings={handleUpdateSettings}
               onImportDatabase={handleImportDatabase}
               onResetDatabase={handleResetDatabase}
-              onAddUser={handleAddUser}
-              onToggleUserActive={handleToggleUserActive}
-              onUpdateUserProfile={handleUpdateUserProfile}
-              onDeleteUser={handleDeleteUser}
+              onInviteStaff={handleInviteStaff}
+              onToggleInvite={handleToggleInvite}
+              onDeleteInvite={handleDeleteInvite}
+              onToggleMemberActive={handleToggleMemberActive}
+              onUpdateMemberName={handleUpdateMemberName}
+              onDeleteMember={handleDeleteMember}
             />
           )}
         </main>

@@ -1,0 +1,514 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Core Identity & Validation Primitives ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBootstrapOwner() {
+      return isVerified() && request.auth.token.email == 'emomaster13@gmail.com';
+    }
+
+    function memberPath(uid) {
+      return /databases/$(database)/documents/members/$(uid);
+    }
+
+    function invitePath(inviteId) {
+      return /databases/$(database)/documents/staffInvites/$(inviteId);
+    }
+
+    function hasActiveMember() {
+      return isVerified()
+        && exists(memberPath(request.auth.uid))
+        && get(memberPath(request.auth.uid)).data.active == true;
+    }
+
+    function isOwner() {
+      return isBootstrapOwner()
+        || (hasActiveMember() && get(memberPath(request.auth.uid)).data.role == 'owner');
+    }
+
+    function isActiveStaff() {
+      return hasActiveMember() && get(memberPath(request.auth.uid)).data.role == 'staff';
+    }
+
+    function staffBranch() {
+      return get(memberPath(request.auth.uid)).data.branch;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalNumber(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isValidBranch(val) {
+      return val is string && (val == 'branch1' || val == 'branch2');
+    }
+
+    function isValidProductBranch(val) {
+      return val is string && (val == 'branch1' || val == 'branch2' || val == 'both');
+    }
+
+    function isValidPaymentMethod(val) {
+      return val is string && (
+        val == 'cash' || val == 'kbzpay' || val == 'wavepay' ||
+        val == 'ayapay' || val == 'cbpay' || val == 'mmqr'
+      );
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidMember(data, docId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'role', 'branch', 'active',
+          'createdAt', 'updatedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'role', 'branch', 'active',
+          'inviteId', 'createdAt', 'updatedAt', 'lastLoginAt', 'serverUpdatedAt'
+        ])
+        && data.uid == docId
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.role is string && (data.role == 'owner' || data.role == 'staff')
+        && data.branch is string && (data.branch == 'branch1' || data.branch == 'branch2' || data.branch == 'all')
+        && data.active is bool
+        && isOptionalString(data, 'inviteId', 128)
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && isOptionalString(data, 'lastLoginAt', 64)
+        && data.serverUpdatedAt == request.time;
+    }
+
+    function isValidStaffInvite(data, docId) {
+      return data.keys().hasAll([
+          'id', 'email', 'displayName', 'branch', 'active',
+          'createdBy', 'createdAt', 'updatedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'email', 'displayName', 'branch', 'active',
+          'createdBy', 'createdAt', 'updatedAt', 'serverUpdatedAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && isValidBranch(data.branch)
+        && data.active is bool
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverUpdatedAt == request.time;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll([
+          'shopName', 'tagline', 'address', 'phone',
+          'receiptFooter', 'defaultLowStock', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'shopName', 'tagline', 'address', 'branch2Address', 'defaultBranch',
+          'phone', 'receiptFooter', 'defaultLowStock', 'serverUpdatedAt'
+        ])
+        && data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120
+        && data.tagline is string && data.tagline.size() <= 200
+        && data.address is string && data.address.size() <= 300
+        && isOptionalString(data, 'branch2Address', 300)
+        && (!('defaultBranch' in data) || isValidBranch(data.defaultBranch))
+        && data.phone is string && data.phone.size() <= 80
+        && data.receiptFooter is string && data.receiptFooter.size() <= 400
+        && data.defaultLowStock is number && data.defaultLowStock >= 0 && data.defaultLowStock <= 10000
+        && data.serverUpdatedAt == request.time;
+    }
+
+    function isValidCounters(data) {
+      return data.keys().hasAll(['lastInvoiceSeq', 'lastRepairSeq', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['lastInvoiceSeq', 'lastRepairSeq', 'serverUpdatedAt'])
+        && data.lastInvoiceSeq is number && data.lastInvoiceSeq >= 0 && data.lastInvoiceSeq <= 100000000
+        && data.lastRepairSeq is number && data.lastRepairSeq >= 0 && data.lastRepairSeq <= 100000000
+        && data.serverUpdatedAt == request.time;
+    }
+
+    function isValidProduct(data, docId) {
+      return data.keys().hasAll([
+          'id', 'sku', 'brand', 'name', 'category', 'storage', 'color',
+          'costPrice', 'sellPrice', 'stock', 'lowStockThreshold',
+          'defaultWarrantyMonths', 'imageKey', 'branch',
+          'createdAt', 'updatedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'sku', 'brand', 'name', 'category', 'ram', 'storage', 'color',
+          'imei', 'imei2', 'costPrice', 'sellPrice', 'stock', 'lowStockThreshold',
+          'defaultWarrantyMonths', 'imageKey', 'branch',
+          'stockInDate', 'lastSoldAt', 'createdAt', 'updatedAt', 'serverUpdatedAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 64
+        && data.brand is string && data.brand.size() >= 1 && data.brand.size() <= 64
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && data.category is string && (data.category == 'phone' || data.category == 'tablet' || data.category == 'accessory')
+        && isOptionalString(data, 'ram', 40)
+        && data.storage is string && data.storage.size() <= 80
+        && data.color is string && data.color.size() <= 64
+        && isOptionalString(data, 'imei', 64)
+        && isOptionalString(data, 'imei2', 64)
+        && data.costPrice is number && data.costPrice >= 0 && data.costPrice <= 1000000000
+        && data.sellPrice is number && data.sellPrice >= 0 && data.sellPrice <= 1000000000
+        && data.stock is number && data.stock >= 0 && data.stock <= 1000000
+        && data.lowStockThreshold is number && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 100000
+        && data.defaultWarrantyMonths is number && (
+          data.defaultWarrantyMonths == 0 || data.defaultWarrantyMonths == 3 ||
+          data.defaultWarrantyMonths == 6 || data.defaultWarrantyMonths == 12
+        )
+        && data.imageKey is string && (
+          data.imageKey == 'iphone' || data.imageKey == 'samsung' ||
+          data.imageKey == 'xiaomi' || data.imageKey == 'oppo' || data.imageKey == 'accessory'
+        )
+        && isValidProductBranch(data.branch)
+        && isOptionalString(data, 'stockInDate', 64)
+        && isOptionalString(data, 'lastSoldAt', 64)
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverUpdatedAt == request.time;
+    }
+
+    function isValidSale(data, docId) {
+      return data.keys().hasAll([
+          'id', 'invoiceNo', 'branch', 'createdAt', 'customerName', 'customerPhone',
+          'items', 'subtotal', 'discount', 'total', 'costTotal', 'paymentMethod',
+          'amountReceived', 'changeAmount', 'note', 'status', 'soldByUserId', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'invoiceNo', 'branch', 'createdAt', 'customerId', 'customerName', 'customerPhone',
+          'items', 'subtotal', 'discount', 'total', 'costTotal', 'paymentMethod',
+          'payments', 'cashAmount', 'payAmount', 'amountReceived', 'changeAmount',
+          'note', 'status', 'soldByUserId', 'soldByUsername', 'soldByName', 'serverUpdatedAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && data.invoiceNo is string && data.invoiceNo.size() >= 1 && data.invoiceNo.size() <= 40
+        && isValidBranch(data.branch)
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && (!('customerId' in data) || data.customerId == null || (data.customerId is string && data.customerId.size() <= 128))
+        && data.customerName is string && data.customerName.size() <= 120
+        && data.customerPhone is string && data.customerPhone.size() <= 64
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 100
+        && data.items[0] is map
+        && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 10000000000
+        && data.discount is number && data.discount >= 0 && data.discount <= data.subtotal
+        && data.total is number && data.total >= 0 && data.total <= data.subtotal
+        && data.costTotal is number && data.costTotal >= 0 && data.costTotal <= 10000000000
+        && isValidPaymentMethod(data.paymentMethod)
+        && (!('payments' in data) || (data.payments is list && data.payments.size() <= 10 && (data.payments.size() == 0 || data.payments[0] is map)))
+        && isOptionalNumber(data, 'cashAmount', 0, 10000000000)
+        && isOptionalNumber(data, 'payAmount', 0, 10000000000)
+        && data.amountReceived is number && data.amountReceived >= 0 && data.amountReceived <= 10000000000
+        && data.changeAmount is number && data.changeAmount >= 0 && data.changeAmount <= 10000000000
+        && data.note is string && data.note.size() <= 500
+        && data.status is string && (data.status == 'completed' || data.status == 'voided')
+        && data.soldByUserId is string && data.soldByUserId.size() >= 1 && data.soldByUserId.size() <= 128
+        && isOptionalString(data, 'soldByUsername', 160)
+        && isOptionalString(data, 'soldByName', 120)
+        && data.serverUpdatedAt == request.time;
+    }
+
+    function isValidExpense(data, docId) {
+      return data.keys().hasAll([
+          'id', 'date', 'branch', 'category', 'title', 'amount', 'paymentMethod',
+          'recordedByUserId', 'createdAt', 'updatedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'date', 'branch', 'category', 'title', 'amount', 'paymentMethod',
+          'note', 'recordedByUserId', 'recordedByUsername', 'recordedByName',
+          'createdAt', 'updatedAt', 'serverUpdatedAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && data.date is string && data.date.size() >= 4 && data.date.size() <= 32
+        && isValidBranch(data.branch)
+        && data.category is string && (
+          data.category == 'rent' || data.category == 'utilities' || data.category == 'salary' ||
+          data.category == 'transport' || data.category == 'supplies' || data.category == 'maintenance' ||
+          data.category == 'marketing' || data.category == 'other'
+        )
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.amount is number && data.amount > 0 && data.amount <= 10000000000
+        && isValidPaymentMethod(data.paymentMethod)
+        && isOptionalString(data, 'note', 500)
+        && data.recordedByUserId is string && data.recordedByUserId.size() >= 1 && data.recordedByUserId.size() <= 128
+        && isOptionalString(data, 'recordedByUsername', 160)
+        && isOptionalString(data, 'recordedByName', 120)
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverUpdatedAt == request.time;
+    }
+
+    function isValidRepair(data, docId) {
+      return data.keys().hasAll([
+          'id', 'ticketNo', 'createdAt', 'updatedAt', 'customerName', 'customerPhone',
+          'deviceBrand', 'deviceModel', 'issue', 'estimatedCost', 'deposit', 'status', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ticketNo', 'branch', 'createdAt', 'updatedAt', 'customerId',
+          'customerName', 'customerPhone', 'deviceBrand', 'deviceModel', 'imei',
+          'issue', 'technician', 'estimatedCost', 'deposit', 'paymentMethod',
+          'status', 'promisedDate', 'notes', 'serverUpdatedAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && data.ticketNo is string && data.ticketNo.size() >= 1 && data.ticketNo.size() <= 40
+        && (!('branch' in data) || isValidBranch(data.branch))
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && (!('customerId' in data) || data.customerId == null || (data.customerId is string && data.customerId.size() <= 128))
+        && data.customerName is string && data.customerName.size() <= 120
+        && data.customerPhone is string && data.customerPhone.size() <= 64
+        && data.deviceBrand is string && data.deviceBrand.size() <= 80
+        && data.deviceModel is string && data.deviceModel.size() <= 120
+        && isOptionalString(data, 'imei', 64)
+        && data.issue is string && data.issue.size() <= 500
+        && isOptionalString(data, 'technician', 100)
+        && data.estimatedCost is number && data.estimatedCost >= 0 && data.estimatedCost <= 1000000000
+        && data.deposit is number && data.deposit >= 0 && data.deposit <= 1000000000
+        && (!('paymentMethod' in data) || isValidPaymentMethod(data.paymentMethod))
+        && data.status is string && (
+          data.status == 'received' || data.status == 'diagnosing' ||
+          data.status == 'repairing' || data.status == 'ready' || data.status == 'delivered'
+        )
+        && isOptionalString(data, 'promisedDate', 32)
+        && isOptionalString(data, 'notes', 500)
+        && data.serverUpdatedAt == request.time;
+    }
+
+    function isValidCustomer(data, docId) {
+      return data.keys().hasAll(['id', 'name', 'phone', 'township', 'notes', 'createdAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'phone', 'township', 'notes', 'createdAt', 'serverUpdatedAt'])
+        && data.id == docId
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.phone is string && data.phone.size() <= 64
+        && data.township is string && data.township.size() <= 120
+        && data.notes is string && data.notes.size() <= 500
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.serverUpdatedAt == request.time;
+    }
+
+    function isValidPriceHistory(data, docId) {
+      return data.keys().hasAll([
+          'id', 'productId', 'sku', 'productName',
+          'oldCostPrice', 'newCostPrice', 'oldSellPrice', 'newSellPrice',
+          'changedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'productId', 'sku', 'productName', 'branch',
+          'oldCostPrice', 'newCostPrice', 'oldSellPrice', 'newSellPrice',
+          'reason', 'changedByUserId', 'changedByName', 'changedAt', 'serverUpdatedAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 128
+        && data.sku is string && data.sku.size() <= 64
+        && data.productName is string && data.productName.size() <= 140
+        && (!('branch' in data) || isValidProductBranch(data.branch))
+        && data.oldCostPrice is number && data.oldCostPrice >= 0 && data.oldCostPrice <= 1000000000
+        && data.newCostPrice is number && data.newCostPrice >= 0 && data.newCostPrice <= 1000000000
+        && data.oldSellPrice is number && data.oldSellPrice >= 0 && data.oldSellPrice <= 1000000000
+        && data.newSellPrice is number && data.newSellPrice >= 0 && data.newSellPrice <= 1000000000
+        && isOptionalString(data, 'reason', 240)
+        && isOptionalString(data, 'changedByUserId', 128)
+        && isOptionalString(data, 'changedByName', 120)
+        && data.changedAt is string && data.changedAt.size() <= 64
+        && data.serverUpdatedAt == request.time;
+    }
+
+    // --- Collection Rules ---
+
+    // Members (Roles & Branch Assignments)
+    match /members/{memberId} {
+      allow get: if isVerified() && isValidId(memberId) && (memberId == request.auth.uid || isOwner());
+      allow list: if isOwner();
+
+      allow create: if isVerified() && isValidId(memberId) && isValidMember(incoming(), memberId) && (
+        isOwner() ||
+        (memberId == request.auth.uid
+          && isBootstrapOwner()
+          && incoming().role == 'owner'
+          && incoming().branch == 'all'
+          && incoming().active == true) ||
+        (memberId == request.auth.uid
+          && incoming().role == 'staff'
+          && incoming().active == true
+          && incoming().email == request.auth.token.email
+          && ('inviteId' in incoming())
+          && isValidId(incoming().inviteId)
+          && exists(invitePath(incoming().inviteId))
+          && get(invitePath(incoming().inviteId)).data.email == request.auth.token.email
+          && get(invitePath(incoming().inviteId)).data.active == true
+          && incoming().branch == get(invitePath(incoming().inviteId)).data.branch)
+      );
+
+      allow update: if isVerified() && isValidId(memberId) && isValidMember(incoming(), memberId) && (
+        (isOwner() && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt) ||
+        (memberId == request.auth.uid
+          && incoming().uid == existing().uid
+          && incoming().role == existing().role
+          && incoming().branch == existing().branch
+          && incoming().active == existing().active
+          && incoming().email == existing().email
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['lastLoginAt', 'updatedAt', 'serverUpdatedAt']))
+      );
+
+      allow delete: if isOwner() && isValidId(memberId) && existing().role != 'owner';
+    }
+
+    // Staff Invites (Owner creates Google email invitations for Branch 1 & Branch 2)
+    match /staffInvites/{inviteId} {
+      allow get: if isVerified() && isValidId(inviteId) && (isOwner() || existing().email == request.auth.token.email);
+      allow list: if isOwner();
+      allow create: if isOwner() && isValidId(inviteId) && isValidStaffInvite(incoming(), inviteId);
+      allow update: if isOwner() && isValidId(inviteId) && isValidStaffInvite(incoming(), inviteId)
+        && incoming().id == existing().id && incoming().createdAt == existing().createdAt;
+      allow delete: if isOwner() && isValidId(inviteId);
+    }
+
+    // Shop Settings
+    match /settings/{settingId} {
+      allow get: if isVerified() && isValidId(settingId) && (isOwner() || isActiveStaff());
+      allow list: if isOwner();
+      allow create: if isOwner() && isValidId(settingId) && settingId == 'shop' && isValidSettings(incoming());
+      allow update: if isOwner() && isValidId(settingId) && settingId == 'shop' && isValidSettings(incoming());
+      allow delete: if false;
+    }
+
+    // Counters (Invoice & Repair ticket sequences)
+    match /counters/{counterId} {
+      allow get: if isVerified() && isValidId(counterId) && counterId == 'sequences' && (isOwner() || isActiveStaff());
+      allow list: if false;
+      allow create: if isVerified() && isValidId(counterId) && counterId == 'sequences' && isValidCounters(incoming()) && (isOwner() || isActiveStaff());
+      allow update: if isVerified() && isValidId(counterId) && counterId == 'sequences' && isValidCounters(incoming()) && (
+        isOwner() ||
+        (isActiveStaff()
+          && incoming().lastInvoiceSeq >= existing().lastInvoiceSeq
+          && incoming().lastRepairSeq == existing().lastRepairSeq
+          && incoming().diff(existing()).affectedKeys().hasOnly(['lastInvoiceSeq', 'serverUpdatedAt']))
+      );
+      allow delete: if false;
+    }
+
+    // Products (Live inventory & pricing synced across both branches)
+    match /products/{productId} {
+      allow get: if isVerified() && isValidId(productId) && (
+        isOwner() ||
+        (isActiveStaff() && (existing().branch == 'both' || existing().branch == staffBranch()))
+      );
+      allow list: if isOwner() || (
+        isActiveStaff() && (existing().branch == 'both' || existing().branch == staffBranch())
+      );
+      allow create: if isOwner() && isValidId(productId) && isValidProduct(incoming(), productId);
+      allow update: if isVerified() && isValidId(productId) && isValidProduct(incoming(), productId) && (
+        (isOwner() && incoming().id == existing().id && incoming().createdAt == existing().createdAt) ||
+        (isActiveStaff()
+          && (existing().branch == 'both' || existing().branch == staffBranch())
+          && incoming().stock <= existing().stock
+          && incoming().costPrice == existing().costPrice
+          && incoming().sellPrice == existing().sellPrice
+          && incoming().branch == existing().branch
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'lastSoldAt', 'updatedAt', 'serverUpdatedAt']))
+      );
+      allow delete: if isOwner() && isValidId(productId);
+    }
+
+    // Sale Invoices (Branch-locked for Staff; full edit/void for Owner)
+    match /sales/{saleId} {
+      allow get: if isVerified() && isValidId(saleId) && (
+        isOwner() || (isActiveStaff() && existing().branch == staffBranch())
+      );
+      allow list: if isOwner() || (isActiveStaff() && existing().branch == staffBranch());
+      allow create: if isVerified() && isValidId(saleId) && isValidSale(incoming(), saleId) && (
+        isOwner() ||
+        (isActiveStaff()
+          && incoming().branch == staffBranch()
+          && incoming().status == 'completed'
+          && incoming().soldByUserId == request.auth.uid)
+      );
+      allow update: if isOwner() && isValidId(saleId) && isValidSale(incoming(), saleId)
+        && incoming().id == existing().id && incoming().invoiceNo == existing().invoiceNo;
+      allow delete: if isOwner() && isValidId(saleId);
+    }
+
+    // Expenses (Staff can view & add only for their assigned branch; Owner full control)
+    match /expenses/{expenseId} {
+      allow get: if isVerified() && isValidId(expenseId) && (
+        isOwner() || (isActiveStaff() && existing().branch == staffBranch())
+      );
+      allow list: if isOwner() || (isActiveStaff() && existing().branch == staffBranch());
+      allow create: if isVerified() && isValidId(expenseId) && isValidExpense(incoming(), expenseId) && (
+        isOwner() ||
+        (isActiveStaff()
+          && incoming().branch == staffBranch()
+          && incoming().recordedByUserId == request.auth.uid)
+      );
+      allow update: if isOwner() && isValidId(expenseId) && isValidExpense(incoming(), expenseId)
+        && incoming().id == existing().id && incoming().createdAt == existing().createdAt;
+      allow delete: if isOwner() && isValidId(expenseId);
+    }
+
+    // Repair Tickets (Owner only)
+    match /repairs/{repairId} {
+      allow get: if isOwner() && isValidId(repairId);
+      allow list: if isOwner();
+      allow create: if isOwner() && isValidId(repairId) && isValidRepair(incoming(), repairId);
+      allow update: if isOwner() && isValidId(repairId) && isValidRepair(incoming(), repairId)
+        && incoming().id == existing().id && incoming().ticketNo == existing().ticketNo;
+      allow delete: if isOwner() && isValidId(repairId);
+    }
+
+    // Customers (Staff can read for POS lookup; Owner full CRUD)
+    match /customers/{customerId} {
+      allow get: if isVerified() && isValidId(customerId) && (isOwner() || isActiveStaff());
+      allow list: if isOwner() || isActiveStaff();
+      allow create: if isOwner() && isValidId(customerId) && isValidCustomer(incoming(), customerId);
+      allow update: if isOwner() && isValidId(customerId) && isValidCustomer(incoming(), customerId)
+        && incoming().id == existing().id && incoming().createdAt == existing().createdAt;
+      allow delete: if isOwner() && isValidId(customerId);
+    }
+
+    // Price History Audit Log (Owner only)
+    match /priceHistory/{entryId} {
+      allow get: if isOwner() && isValidId(entryId);
+      allow list: if isOwner();
+      allow create: if isOwner() && isValidId(entryId) && isValidPriceHistory(incoming(), entryId);
+      allow update: if false;
+      allow delete: if isOwner() && isValidId(entryId);
+    }
+  }
+}

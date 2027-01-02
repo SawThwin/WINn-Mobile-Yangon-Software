@@ -1,0 +1,259 @@
+{
+  "entities": {
+    "Member": {
+      "title": "Member",
+      "description": "Authorized user profile controlling role-based access and branch assignment.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "role": { "type": "string", "enum": ["owner", "staff"] },
+        "branch": { "type": "string", "enum": ["branch1", "branch2", "all"] },
+        "active": { "type": "boolean" },
+        "inviteId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "lastLoginAt": { "type": "string", "maxLength": 64 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "branch", "active", "createdAt", "updatedAt", "serverUpdatedAt"]
+    },
+    "StaffInvite": {
+      "title": "StaffInvite",
+      "description": "Owner-issued Google email invitation mapping a staff member to Branch 1 or Branch 2.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "branch": { "type": "string", "enum": ["branch1", "branch2"] },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "email", "displayName", "branch", "active", "createdBy", "createdAt", "updatedAt", "serverUpdatedAt"]
+    },
+    "ShopSettings": {
+      "title": "ShopSettings",
+      "description": "Store metadata, branch addresses, receipt footer, and stock threshold settings.",
+      "type": "object",
+      "properties": {
+        "shopName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "address": { "type": "string", "maxLength": 300 },
+        "branch2Address": { "type": "string", "maxLength": 300 },
+        "defaultBranch": { "type": "string", "enum": ["branch1", "branch2"] },
+        "phone": { "type": "string", "maxLength": 80 },
+        "receiptFooter": { "type": "string", "maxLength": 400 },
+        "defaultLowStock": { "type": "number" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopName", "tagline", "address", "phone", "receiptFooter", "defaultLowStock", "serverUpdatedAt"]
+    },
+    "Counters": {
+      "title": "Counters",
+      "description": "Sequential invoice and repair ticket numbering shared across all branches.",
+      "type": "object",
+      "properties": {
+        "lastInvoiceSeq": { "type": "number" },
+        "lastRepairSeq": { "type": "number" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["lastInvoiceSeq", "lastRepairSeq", "serverUpdatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Inventory item with pricing, IMEI details, warranty, and branch visibility.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "brand": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "enum": ["phone", "tablet", "accessory"] },
+        "ram": { "type": "string", "maxLength": 40 },
+        "storage": { "type": "string", "maxLength": 80 },
+        "color": { "type": "string", "maxLength": 64 },
+        "imei": { "type": "string", "maxLength": 64 },
+        "imei2": { "type": "string", "maxLength": 64 },
+        "costPrice": { "type": "number" },
+        "sellPrice": { "type": "number" },
+        "stock": { "type": "number" },
+        "lowStockThreshold": { "type": "number" },
+        "defaultWarrantyMonths": { "type": "number" },
+        "imageKey": { "type": "string", "enum": ["iphone", "samsung", "xiaomi", "oppo", "accessory"] },
+        "branch": { "type": "string", "enum": ["branch1", "branch2", "both"] },
+        "stockInDate": { "type": "string", "maxLength": 64 },
+        "lastSoldAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "sku", "brand", "name", "category", "storage", "color", "costPrice", "sellPrice", "stock", "lowStockThreshold", "defaultWarrantyMonths", "imageKey", "branch", "createdAt", "updatedAt", "serverUpdatedAt"]
+    },
+    "SaleInvoice": {
+      "title": "SaleInvoice",
+      "description": "Completed or voided POS invoice belonging to Branch 1 or Branch 2.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceNo": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "branch": { "type": "string", "enum": ["branch1", "branch2"] },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 64 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "total": { "type": "number" },
+        "costTotal": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "kbzpay", "wavepay", "ayapay", "cbpay", "mmqr"] },
+        "payments": { "type": "array" },
+        "cashAmount": { "type": "number" },
+        "payAmount": { "type": "number" },
+        "amountReceived": { "type": "number" },
+        "changeAmount": { "type": "number" },
+        "note": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["completed", "voided"] },
+        "soldByUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "soldByUsername": { "type": "string", "maxLength": 160 },
+        "soldByName": { "type": "string", "maxLength": 120 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "invoiceNo", "branch", "createdAt", "customerName", "customerPhone", "items", "subtotal", "discount", "total", "costTotal", "paymentMethod", "amountReceived", "changeAmount", "note", "status", "soldByUserId", "serverUpdatedAt"]
+    },
+    "ShopExpense": {
+      "title": "ShopExpense",
+      "description": "General operating expense entry for Branch 1 or Branch 2.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "branch": { "type": "string", "enum": ["branch1", "branch2"] },
+        "category": { "type": "string", "enum": ["rent", "utilities", "salary", "transport", "supplies", "maintenance", "marketing", "other"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "amount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "kbzpay", "wavepay", "ayapay", "cbpay", "mmqr"] },
+        "note": { "type": "string", "maxLength": 500 },
+        "recordedByUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "recordedByUsername": { "type": "string", "maxLength": 160 },
+        "recordedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "date", "branch", "category", "title", "amount", "paymentMethod", "recordedByUserId", "createdAt", "updatedAt", "serverUpdatedAt"]
+    },
+    "RepairTicket": {
+      "title": "RepairTicket",
+      "description": "Customer device repair service ticket managed by the owner.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ticketNo": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "branch": { "type": "string", "enum": ["branch1", "branch2"] },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 64 },
+        "deviceBrand": { "type": "string", "maxLength": 80 },
+        "deviceModel": { "type": "string", "maxLength": 120 },
+        "imei": { "type": "string", "maxLength": 64 },
+        "issue": { "type": "string", "maxLength": 500 },
+        "technician": { "type": "string", "maxLength": 100 },
+        "estimatedCost": { "type": "number" },
+        "deposit": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "kbzpay", "wavepay", "ayapay", "cbpay", "mmqr"] },
+        "status": { "type": "string", "enum": ["received", "diagnosing", "repairing", "ready", "delivered"] },
+        "promisedDate": { "type": "string", "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ticketNo", "createdAt", "updatedAt", "customerName", "customerPhone", "deviceBrand", "deviceModel", "issue", "estimatedCost", "deposit", "status", "serverUpdatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Customer directory entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 64 },
+        "township": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "phone", "township", "notes", "createdAt", "serverUpdatedAt"]
+    },
+    "PriceChangeEntry": {
+      "title": "PriceChangeEntry",
+      "description": "Audit record for product cost and selling price updates.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sku": { "type": "string", "maxLength": 64 },
+        "productName": { "type": "string", "maxLength": 140 },
+        "branch": { "type": "string", "enum": ["branch1", "branch2", "both"] },
+        "oldCostPrice": { "type": "number" },
+        "newCostPrice": { "type": "number" },
+        "oldSellPrice": { "type": "number" },
+        "newSellPrice": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 240 },
+        "changedByUserId": { "type": "string", "maxLength": 128 },
+        "changedByName": { "type": "string", "maxLength": 120 },
+        "changedAt": { "type": "string", "maxLength": 64 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "productId", "sku", "productName", "oldCostPrice", "newCostPrice", "oldSellPrice", "newSellPrice", "changedAt", "serverUpdatedAt"]
+    }
+  },
+  "firestore": {
+    "/members/{memberId}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "Authenticated team members and their roles/branches."
+    },
+    "/staffInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Owner-issued Google email invitations for Branch 1 and Branch 2 staff."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/ShopSettings" },
+      "description": "Store profile and receipt settings."
+    },
+    "/counters/{counterId}": {
+      "schema": { "$ref": "#/entities/Counters" },
+      "description": "Shared sequential invoice and repair ticket numbers."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Live product inventory and pricing across both branches."
+    },
+    "/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/SaleInvoice" },
+      "description": "POS sale invoices scoped by branch."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/ShopExpense" },
+      "description": "Operating expenses scoped by branch."
+    },
+    "/repairs/{repairId}": {
+      "schema": { "$ref": "#/entities/RepairTicket" },
+      "description": "Device repair tickets (Owner only)."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Customer directory."
+    },
+    "/priceHistory/{entryId}": {
+      "schema": { "$ref": "#/entities/PriceChangeEntry" },
+      "description": "Audit log of price adjustments (Owner only)."
+    }
+  }
+}

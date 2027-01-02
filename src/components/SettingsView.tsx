@@ -1,44 +1,49 @@
 import { useRef, useState } from 'react';
 import { Download, RotateCcw, Upload } from 'lucide-react';
 import { downloadFile } from '../lib/format';
+import type { CloudMember, StaffInvite } from '../lib/firestoreStore';
 import { t } from '../lib/i18n';
 import { isValidDatabase } from '../lib/storage';
-import type { Language, ShopDatabase, ShopSettings, UserAccount } from '../types/shop';
+import type { Language, ShopBranch, ShopDatabase, ShopSettings } from '../types/shop';
 import { AccountsPanel } from './AccountsPanel';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface SettingsViewProps {
   db: ShopDatabase;
+  members: CloudMember[];
+  invites: StaffInvite[];
   currentUserId: string;
   lang: Language;
   onUpdateSettings: (settings: ShopSettings) => void;
   onImportDatabase: (nextDb: ShopDatabase) => void;
   onResetDatabase: () => void;
-  onAddUser: (user: UserAccount) => void;
-  onToggleUserActive: (userId: string) => void;
-  onUpdateUserProfile: (
-    userId: string,
-    updates: {
-      displayName: string;
-      username: string;
-      passwordSalt?: string;
-      passwordHash?: string;
-    },
-  ) => void;
-  onDeleteUser: (userId: string) => void;
+  onInviteStaff: (payload: {
+    email: string;
+    displayName: string;
+    branch: ShopBranch;
+  }) => Promise<string | null>;
+  onToggleInvite: (invite: StaffInvite) => void;
+  onDeleteInvite: (inviteId: string) => void;
+  onToggleMemberActive: (member: CloudMember) => void;
+  onUpdateMemberName: (memberId: string, displayName: string) => Promise<string | null>;
+  onDeleteMember: (memberId: string) => void;
 }
 
 export function SettingsView({
   db,
+  members,
+  invites,
   currentUserId,
   lang,
   onUpdateSettings,
   onImportDatabase,
   onResetDatabase,
-  onAddUser,
-  onToggleUserActive,
-  onUpdateUserProfile,
-  onDeleteUser,
+  onInviteStaff,
+  onToggleInvite,
+  onDeleteInvite,
+  onToggleMemberActive,
+  onUpdateMemberName,
+  onDeleteMember,
 }: SettingsViewProps) {
   const [form, setForm] = useState<ShopSettings>(db.settings);
   const [savedNotice, setSavedNotice] = useState('');
@@ -94,13 +99,16 @@ export function SettingsView({
   return (
     <div className="space-y-6">
       <AccountsPanel
-        users={db.users ?? []}
+        members={members}
+        invites={invites}
         currentUserId={currentUserId}
         lang={lang}
-        onAddUser={onAddUser}
-        onToggleUserActive={onToggleUserActive}
-        onUpdateProfile={onUpdateUserProfile}
-        onDeleteUser={onDeleteUser}
+        onInviteStaff={onInviteStaff}
+        onToggleInvite={onToggleInvite}
+        onDeleteInvite={onDeleteInvite}
+        onToggleMemberActive={onToggleMemberActive}
+        onUpdateMemberName={onUpdateMemberName}
+        onDeleteMember={onDeleteMember}
       />
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
       <form
@@ -223,8 +231,8 @@ export function SettingsView({
           <p className="mt-1 text-xs leading-relaxed text-slate-500">
             {t(
               lang,
-              'လက်ရှိဒေတာများကို ဤ Browser တွင် အလိုအလျောက် သိမ်းဆည်းထားပါသည်။ စက်ပြောင်းသုံးရန် JSON ဖိုင်ဖြင့် အရန်သိမ်းနိုင်ပါသည်။',
-              'Data is saved automatically in this browser. Export a JSON backup to transfer or archive shop records.',
+              'ဒေတာအားလုံးကို Firebase Cloud ပေါ်တွင် ဆိုင်ခွဲအားလုံး၊ စက်အားလုံး တစ်ပြိုင်တည်း သိမ်းဆည်းနေပါသည်။ ထပ်မံအရန်သိမ်းရန် JSON ဖိုင် ထုတ်ယူနိုင်ပါသည်။',
+              'All records sync live across every branch and device in Firebase Cloud. Export a JSON backup anytime for offline archiving.',
             )}
           </p>
         </div>

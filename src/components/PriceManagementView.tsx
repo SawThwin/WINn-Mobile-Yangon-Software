@@ -4,12 +4,14 @@ import {
   Check,
   Download,
   History,
+  Plus,
   RotateCcw,
   Save,
   Search,
   Tag,
   TrendingDown,
   TrendingUp,
+  X,
 } from 'lucide-react';
 import {
   downloadFile,
@@ -20,12 +22,15 @@ import {
   getBranchLabel,
   toYangonDateKey,
 } from '../lib/format';
-import { CATEGORY_LABELS, t } from '../lib/i18n';
+import { CATEGORY_LABELS, formatWarranty, t } from '../lib/i18n';
 import type {
   Language,
   PriceChangeEntry,
   Product,
   ProductBranchScope,
+  ProductCategory,
+  ProductImageKey,
+  WarrantyMonths,
 } from '../types/shop';
 import { ProductImage } from './ProductImage';
 
@@ -38,7 +43,9 @@ export interface ProductPriceUpdate {
 interface PriceManagementViewProps {
   products: Product[];
   priceHistory: PriceChangeEntry[];
+  defaultLowStock: number;
   lang: Language;
+  onAddProduct: (product: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>) => void;
   onApplyPriceUpdates: (
     updates: ProductPriceUpdate[],
     reason: string,
@@ -61,13 +68,60 @@ function roundToStep(value: number, step: number): number {
   return Math.round(safe / step) * step;
 }
 
+interface NewProductFormState {
+  sku: string;
+  brand: string;
+  name: string;
+  category: ProductCategory;
+  ram: string;
+  storage: string;
+  color: string;
+  imei: string;
+  imei2: string;
+  costPrice: string;
+  sellPrice: string;
+  stock: string;
+  lowStockThreshold: string;
+  defaultWarrantyMonths: WarrantyMonths;
+  imageKey: ProductImageKey;
+  branch: ProductBranchScope;
+}
+
+function createEmptyProductForm(defaultLowStock: number): NewProductFormState {
+  return {
+    sku: '',
+    brand: 'Apple',
+    name: '',
+    category: 'phone',
+    ram: '8GB',
+    storage: '256GB',
+    color: '',
+    imei: '',
+    imei2: '',
+    costPrice: '',
+    sellPrice: '',
+    stock: '1',
+    lowStockThreshold: String(defaultLowStock),
+    defaultWarrantyMonths: 12,
+    imageKey: 'iphone',
+    branch: 'both',
+  };
+}
+
 export function PriceManagementView({
   products,
   priceHistory,
+  defaultLowStock,
   lang,
+  onAddProduct,
   onApplyPriceUpdates,
 }: PriceManagementViewProps) {
   const [tab, setTab] = useState<'update' | 'history'>('update');
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [newForm, setNewForm] = useState<NewProductFormState>(() =>
+    createEmptyProductForm(defaultLowStock),
+  );
+  const [newFormError, setNewFormError] = useState('');
 
   // Filters for Update Prices tab
   const [search, setSearch] = useState('');
@@ -328,6 +382,60 @@ export function PriceManagementView({
     downloadFile(csv, `winn-mobile-price-history-${stamp}.csv`, 'text/csv;charset=utf-8;');
   };
 
+  const openAddProduct = () => {
+    setNewForm(createEmptyProductForm(defaultLowStock));
+    setNewFormError('');
+    setAddModalOpen(true);
+  };
+
+  const handleSaveNewProduct = (e: React.FormEvent) => {
+    e.preventDefault();
+    const sku = newForm.sku.trim();
+    const brand = newForm.brand.trim();
+    const name = newForm.name.trim();
+    const costPrice = Number.parseInt(newForm.costPrice, 10);
+    const sellPrice = Number.parseInt(newForm.sellPrice, 10);
+    const stock = Math.max(0, Number.parseInt(newForm.stock, 10) || 0);
+    const lowStockThreshold = Math.max(0, Number.parseInt(newForm.lowStockThreshold, 10) || 0);
+
+    if (!sku || !brand || !name) {
+      setNewFormError(
+        t(lang, 'SKU, Brand နှင့် အမည်ကို မဖြစ်မနေဖြည့်ပါ။', 'SKU, brand, and product name are required.'),
+      );
+      return;
+    }
+    if (!Number.isFinite(costPrice) || costPrice < 0 || !Number.isFinite(sellPrice) || sellPrice <= 0) {
+      setNewFormError(
+        t(lang, 'မှန်ကန်သော ဝယ်ဈေးနှင့် ရောင်းဈေး ထည့်ပါ။', 'Enter valid cost and selling prices.'),
+      );
+      return;
+    }
+
+    onAddProduct({
+      sku,
+      brand,
+      name,
+      category: newForm.category,
+      ram: newForm.category === 'accessory' ? '' : newForm.ram.trim(),
+      storage: newForm.storage.trim(),
+      color: newForm.color.trim(),
+      imei: newForm.category === 'accessory' ? '' : newForm.imei.trim(),
+      imei2: newForm.category === 'accessory' ? '' : newForm.imei2.trim(),
+      costPrice,
+      sellPrice,
+      stock,
+      lowStockThreshold,
+      defaultWarrantyMonths: newForm.defaultWarrantyMonths,
+      imageKey: newForm.imageKey,
+      branch: newForm.branch,
+    });
+    setAddModalOpen(false);
+  };
+
+  const newMarginPreview =
+    (Number.parseInt(newForm.sellPrice || '0', 10) || 0) -
+    (Number.parseInt(newForm.costPrice || '0', 10) || 0);
+
   const allFilteredSelected =
     filteredProducts.length > 0 && filteredProducts.every((p) => selectedIds.has(p.id));
   const bulkTargetCount = selectedIds.size > 0 ? selectedIds.size : filteredProducts.length;
@@ -373,6 +481,14 @@ export function PriceManagementView({
 
         {tab === 'update' ? (
           <div className="mb-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={openAddProduct}
+              className="btn-orange inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              {t(lang, 'ပစ္စည်းအသစ်ထည့်မည်', 'Add Product')}
+            </button>
             <button
               type="button"
               onClick={() => setBulkOpen((v) => !v)}
@@ -975,6 +1091,307 @@ export function PriceManagementView({
               </table>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Add New Product Modal */}
+      {addModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/30 p-4 backdrop-blur-md"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleSaveNewProduct}
+            className="glass-modal w-full max-w-lg overflow-hidden rounded-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-white/70 bg-white/40 px-5 py-3.5">
+              <h3 className="text-sm font-semibold text-slate-900">
+                {t(lang, 'ကုန်ပစ္စည်းအသစ် ထည့်မည်', 'Add New Product')}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setAddModalOpen(false)}
+                aria-label="Close"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="max-h-[75vh] space-y-3.5 overflow-y-auto p-5 text-xs">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-slate-700">SKU *</span>
+                  <input
+                    type="text"
+                    value={newForm.sku}
+                    onChange={(e) => setNewForm({ ...newForm, sku: e.target.value })}
+                    placeholder="AP-16PM-256"
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 font-mono focus:border-orange-500 focus:outline-none"
+                  />
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-slate-700">Brand *</span>
+                  <input
+                    type="text"
+                    value={newForm.brand}
+                    onChange={(e) => setNewForm({ ...newForm, brand: e.target.value })}
+                    placeholder="Apple, Samsung, Xiaomi..."
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 focus:border-orange-500 focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              <label className="flex flex-col gap-1.5">
+                <span className="font-medium text-slate-700">
+                  {t(lang, 'မော်ဒယ် / ပစ္စည်းအမည် *', 'Model / Product Name *')}
+                </span>
+                <input
+                  type="text"
+                  value={newForm.name}
+                  onChange={(e) => setNewForm({ ...newForm, name: e.target.value })}
+                  placeholder="iPhone 16 Pro Max"
+                  className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 focus:border-orange-500 focus:outline-none"
+                />
+              </label>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-slate-700">
+                    {t(lang, 'အမျိုးအစား', 'Category')}
+                  </span>
+                  <select
+                    value={newForm.category}
+                    onChange={(e) => {
+                      const cat = e.target.value as ProductCategory;
+                      setNewForm({
+                        ...newForm,
+                        category: cat,
+                        imageKey: cat === 'accessory' ? 'accessory' : newForm.imageKey === 'accessory' ? 'iphone' : newForm.imageKey,
+                      });
+                    }}
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-2.5 focus:border-orange-500 focus:outline-none"
+                  >
+                    <option value="phone">{CATEGORY_LABELS[lang].phone}</option>
+                    <option value="tablet">{CATEGORY_LABELS[lang].tablet}</option>
+                    <option value="accessory">{CATEGORY_LABELS[lang].accessory}</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-slate-700">
+                    {t(lang, 'အရောင်', 'Color')}
+                  </span>
+                  <input
+                    type="text"
+                    value={newForm.color}
+                    onChange={(e) => setNewForm({ ...newForm, color: e.target.value })}
+                    placeholder="Titanium Black"
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 focus:border-orange-500 focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              {newForm.category === 'accessory' ? (
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-slate-700">
+                    {t(lang, 'အသေးစိတ် / Spec', 'Spec / Details')}
+                  </span>
+                  <input
+                    type="text"
+                    value={newForm.storage}
+                    onChange={(e) => setNewForm({ ...newForm, storage: e.target.value })}
+                    placeholder={t(lang, 'ဥပမာ 65W GaN / USB-C / ANC', 'e.g. 65W GaN / USB-C / ANC')}
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 font-mono focus:border-orange-500 focus:outline-none"
+                  />
+                </label>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="flex flex-col gap-1.5">
+                    <span className="font-medium text-slate-700">RAM</span>
+                    <input
+                      type="text"
+                      value={newForm.ram}
+                      onChange={(e) => setNewForm({ ...newForm, ram: e.target.value })}
+                      placeholder="8GB"
+                      className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 font-mono focus:border-orange-500 focus:outline-none"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1.5">
+                    <span className="font-medium text-slate-700">Storage / ROM</span>
+                    <input
+                      type="text"
+                      value={newForm.storage}
+                      onChange={(e) => setNewForm({ ...newForm, storage: e.target.value })}
+                      placeholder="256GB"
+                      className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 font-mono focus:border-orange-500 focus:outline-none"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1.5">
+                    <span className="font-medium text-slate-700">IMEI 1</span>
+                    <input
+                      type="text"
+                      value={newForm.imei}
+                      onChange={(e) => setNewForm({ ...newForm, imei: e.target.value })}
+                      placeholder="356890124400101"
+                      className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 font-mono tabular-nums focus:border-orange-500 focus:outline-none"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1.5">
+                    <span className="font-medium text-slate-700">IMEI 2</span>
+                    <input
+                      type="text"
+                      value={newForm.imei2}
+                      onChange={(e) => setNewForm({ ...newForm, imei2: e.target.value })}
+                      placeholder="356890124400102"
+                      className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 font-mono tabular-nums focus:border-orange-500 focus:outline-none"
+                    />
+                  </label>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-slate-700">
+                    {t(lang, 'ဝယ်ဈေး (Ks) *', 'Cost Price (Ks) *')}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={newForm.costPrice}
+                    onChange={(e) => setNewForm({ ...newForm, costPrice: e.target.value })}
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 font-mono tabular-nums focus:border-orange-500 focus:outline-none"
+                  />
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-slate-700">
+                    {t(lang, 'ရောင်းဈေး (Ks) *', 'Sell Price (Ks) *')}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={newForm.sellPrice}
+                    onChange={(e) => setNewForm({ ...newForm, sellPrice: e.target.value })}
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 font-mono tabular-nums focus:border-orange-500 focus:outline-none"
+                  />
+                </label>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                {t(lang, 'တစ်လုံးချင်း ခန့်မှန်းအမြတ်', 'Estimated unit profit')}:{' '}
+                <span
+                  className={`font-mono font-semibold tabular-nums ${
+                    newMarginPreview >= 0 ? 'text-emerald-700' : 'text-red-700'
+                  }`}
+                >
+                  {formatMMK(newMarginPreview)}
+                </span>
+              </p>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-slate-700">
+                    {t(lang, 'လက်ကျန်', 'Stock Qty')}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={newForm.stock}
+                    onChange={(e) => setNewForm({ ...newForm, stock: e.target.value })}
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 font-mono tabular-nums focus:border-orange-500 focus:outline-none"
+                  />
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-slate-700">
+                    {t(lang, 'နည်းသတိပေး', 'Low Alert')}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={newForm.lowStockThreshold}
+                    onChange={(e) =>
+                      setNewForm({ ...newForm, lowStockThreshold: e.target.value })
+                    }
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 font-mono tabular-nums focus:border-orange-500 focus:outline-none"
+                  />
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-slate-700">
+                    {t(lang, 'အာမခံ', 'Warranty')}
+                  </span>
+                  <select
+                    value={newForm.defaultWarrantyMonths}
+                    onChange={(e) =>
+                      setNewForm({
+                        ...newForm,
+                        defaultWarrantyMonths: Number(e.target.value) as WarrantyMonths,
+                      })
+                    }
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-2.5 focus:border-orange-500 focus:outline-none"
+                  >
+                    <option value={12}>{formatWarranty(12, lang)}</option>
+                    <option value={6}>{formatWarranty(6, lang)}</option>
+                    <option value={3}>{formatWarranty(3, lang)}</option>
+                    <option value={0}>{formatWarranty(0, lang)}</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-slate-700">
+                    {t(lang, 'ပုံစံ', 'Photo Style')}
+                  </span>
+                  <select
+                    value={newForm.imageKey}
+                    onChange={(e) =>
+                      setNewForm({ ...newForm, imageKey: e.target.value as ProductImageKey })
+                    }
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-2.5 focus:border-orange-500 focus:outline-none"
+                  >
+                    <option value="iphone">Titanium Triple Camera</option>
+                    <option value="samsung">Obsidian Matte</option>
+                    <option value="xiaomi">Glacier Ring Camera</option>
+                    <option value="oppo">Pearl Silver Slim</option>
+                    <option value="accessory">Wireless Earbuds &amp; Charger</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-medium text-slate-700">
+                    {t(lang, 'ဆိုင်ခွဲ', 'Assigned Branch')}
+                  </span>
+                  <select
+                    value={newForm.branch}
+                    onChange={(e) =>
+                      setNewForm({ ...newForm, branch: e.target.value as ProductBranchScope })
+                    }
+                    className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-2.5 focus:border-orange-500 focus:outline-none"
+                  >
+                    <option value="both">{t(lang, 'နှစ်ဆိုင်လုံး (Both Shops)', 'Both Shops (1 & 2)')}</option>
+                    <option value="branch1">{getBranchLabel('branch1', lang)}</option>
+                    <option value="branch2">{getBranchLabel('branch2', lang)}</option>
+                  </select>
+                </label>
+              </div>
+
+              {newFormError && <p className="font-medium text-red-700">{newFormError}</p>}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-white/70 bg-white/40 px-5 py-3.5">
+              <button
+                type="button"
+                onClick={() => setAddModalOpen(false)}
+                className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                {t(lang, 'ပယ်ဖျက်', 'Cancel')}
+              </button>
+              <button
+                type="submit"
+                className="btn-orange min-h-[38px] rounded-xl px-4 py-2 text-xs font-semibold"
+              >
+                {t(lang, 'ပစ္စည်းထည့်မည်', 'Add Product')}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>
