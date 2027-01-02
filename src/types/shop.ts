@@ -5,6 +5,8 @@ export type ViewKey =
   | 'pos'
   | 'inventory'
   | 'sales'
+  | 'transfers'
+  | 'suppliers'
   | 'repairs'
   | 'expenses'
   | 'prices'
@@ -124,6 +126,17 @@ export interface SaleInvoiceItem {
   warrantyMonths: WarrantyMonths;
 }
 
+export type SalePaymentStatus = 'paid' | 'partial' | 'unpaid';
+
+export interface CreditPaymentRecord {
+  id: string;
+  amount: number;
+  method: PaymentMethod;
+  paidAt: string;
+  note?: string;
+  recordedByName?: string;
+}
+
 export interface SaleInvoice {
   id: string;
   invoiceNo: string;
@@ -143,6 +156,10 @@ export interface SaleInvoice {
   payAmount?: number;
   amountReceived: number;
   changeAmount: number;
+  balanceDue?: number;
+  dueDate?: string;
+  paymentStatus?: SalePaymentStatus;
+  paymentHistory?: CreditPaymentRecord[];
   note: string;
   status: InvoiceStatus;
   soldByUserId?: string;
@@ -234,6 +251,52 @@ export interface PriceChangeEntry {
   changedAt: string;
 }
 
+export interface StockTransfer {
+  id: string;
+  productId: string;
+  targetProductId?: string;
+  sku: string;
+  productName: string;
+  fromBranch: ShopBranch;
+  toBranch: ShopBranch;
+  qty: number;
+  sharedStock?: boolean;
+  note?: string;
+  transferredByUserId: string;
+  transferredByName?: string;
+  createdAt: string;
+}
+
+export interface Supplier {
+  id: string;
+  name: string;
+  phone: string;
+  address: string;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StockInRecord {
+  id: string;
+  supplierId?: string | null;
+  supplierName: string;
+  productId: string;
+  sku: string;
+  productName: string;
+  branch: ProductBranchScope;
+  qty: number;
+  unitCost: number;
+  totalCost: number;
+  previousCostPrice: number;
+  costUpdated: boolean;
+  purchasedDate: string;
+  note?: string;
+  recordedByUserId: string;
+  recordedByName?: string;
+  createdAt: string;
+}
+
 export interface ShopDatabase {
   version: number;
   products: Product[];
@@ -242,6 +305,9 @@ export interface ShopDatabase {
   customers: Customer[];
   expenses?: ShopExpense[];
   priceHistory?: PriceChangeEntry[];
+  stockTransfers?: StockTransfer[];
+  suppliers?: Supplier[];
+  stockIns?: StockInRecord[];
   settings: ShopSettings;
   users?: UserAccount[];
   lastInvoiceSeq?: number;

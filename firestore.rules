@@ -21,7 +21,10 @@ service cloud.firestore {
     }
 
     function isVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 3;
     }
 
     function isValidId(id) {
@@ -29,7 +32,7 @@ service cloud.firestore {
     }
 
     function isBootstrapOwner() {
-      return isVerified() && request.auth.token.email == 'emomaster13@gmail.com';
+      return isVerified() && request.auth.token.email.lower() == 'emomaster13@gmail.com';
     }
 
     function memberPath(uid) {
@@ -97,7 +100,10 @@ service cloud.firestore {
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
         && data.role is string && (data.role == 'owner' || data.role == 'staff')
-        && data.branch is string && (data.branch == 'branch1' || data.branch == 'branch2' || data.branch == 'all')
+        && (
+          (data.role == 'owner' && data.branch == 'all') ||
+          (data.role == 'staff' && (data.branch == 'branch1' || data.branch == 'branch2'))
+        )
         && data.active is bool
         && isOptionalString(data, 'inviteId', 128)
         && data.createdAt is string && data.createdAt.size() <= 64
@@ -112,19 +118,35 @@ service cloud.firestore {
           'createdBy', 'createdAt', 'updatedAt', 'serverUpdatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'email', 'displayName', 'branch', 'active',
+          'id', 'email', 'displayName', 'role', 'branch', 'active',
           'createdBy', 'createdAt', 'updatedAt', 'serverUpdatedAt'
         ])
         && data.id == docId
         && isValidId(data.id)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.email != 'emomaster13@gmail.com'
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
-        && isValidBranch(data.branch)
+        && (!('role' in data) || data.role == 'staff' || data.role == 'owner')
+        && (
+          (('role' in data) && data.role == 'owner' && data.branch == 'all') ||
+          ((!('role' in data) || data.role == 'staff') && isValidBranch(data.branch))
+        )
         && data.active is bool
         && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
         && data.createdAt is string && data.createdAt.size() <= 64
         && data.updatedAt is string && data.updatedAt.size() <= 64
         && data.serverUpdatedAt == request.time;
+    }
+
+    function canClaimMemberFromInvite(data, inv) {
+      return data.active == true
+        && data.email.lower() == request.auth.token.email.lower()
+        && inv.email.lower() == request.auth.token.email.lower()
+        && inv.active == true
+        && (
+          (('role' in inv) && inv.role == 'owner' && data.role == 'owner' && data.branch == 'all') ||
+          ((!('role' in inv) || inv.role == 'staff') && data.role == 'staff' && data.branch == inv.branch)
+        );
     }
 
     function isValidSettings(data) {
@@ -209,6 +231,7 @@ service cloud.firestore {
           'id', 'invoiceNo', 'branch', 'createdAt', 'customerId', 'customerName', 'customerPhone',
           'items', 'subtotal', 'discount', 'total', 'costTotal', 'paymentMethod',
           'payments', 'cashAmount', 'payAmount', 'amountReceived', 'changeAmount',
+          'balanceDue', 'dueDate', 'paymentStatus', 'paymentHistory',
           'note', 'status', 'soldByUserId', 'soldByUsername', 'soldByName', 'serverUpdatedAt'
         ])
         && data.id == docId
@@ -226,11 +249,15 @@ service cloud.firestore {
         && data.total is number && data.total >= 0 && data.total <= data.subtotal
         && data.costTotal is number && data.costTotal >= 0 && data.costTotal <= 10000000000
         && isValidPaymentMethod(data.paymentMethod)
-        && (!('payments' in data) || (data.payments is list && data.payments.size() <= 10 && (data.payments.size() == 0 || data.payments[0] is map)))
+        && (!('payments' in data) || (data.payments is list && data.payments.size() <= 50 && (data.payments.size() == 0 || data.payments[0] is map)))
         && isOptionalNumber(data, 'cashAmount', 0, 10000000000)
         && isOptionalNumber(data, 'payAmount', 0, 10000000000)
         && data.amountReceived is number && data.amountReceived >= 0 && data.amountReceived <= 10000000000
         && data.changeAmount is number && data.changeAmount >= 0 && data.changeAmount <= 10000000000
+        && isOptionalNumber(data, 'balanceDue', 0, data.total)
+        && isOptionalString(data, 'dueDate', 32)
+        && (!('paymentStatus' in data) || data.paymentStatus == 'paid' || data.paymentStatus == 'partial' || data.paymentStatus == 'unpaid')
+        && (!('paymentHistory' in data) || (data.paymentHistory is list && data.paymentHistory.size() <= 50 && (data.paymentHistory.size() == 0 || data.paymentHistory[0] is map)))
         && data.note is string && data.note.size() <= 500
         && data.status is string && (data.status == 'completed' || data.status == 'voided')
         && data.soldByUserId is string && data.soldByUserId.size() >= 1 && data.soldByUserId.size() <= 128
@@ -348,6 +375,84 @@ service cloud.firestore {
         && data.serverUpdatedAt == request.time;
     }
 
+    function isValidStockTransfer(data, docId) {
+      return data.keys().hasAll([
+          'id', 'productId', 'sku', 'productName', 'fromBranch', 'toBranch',
+          'qty', 'transferredByUserId', 'createdAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'productId', 'targetProductId', 'sku', 'productName', 'fromBranch', 'toBranch',
+          'qty', 'sharedStock', 'note', 'transferredByUserId', 'transferredByName',
+          'createdAt', 'serverUpdatedAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 128
+        && isOptionalString(data, 'targetProductId', 128)
+        && data.sku is string && data.sku.size() <= 64
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 140
+        && isValidBranch(data.fromBranch)
+        && isValidBranch(data.toBranch)
+        && data.fromBranch != data.toBranch
+        && data.qty is number && data.qty >= 1 && data.qty <= 1000000
+        && (!('sharedStock' in data) || data.sharedStock is bool)
+        && isOptionalString(data, 'note', 500)
+        && data.transferredByUserId is string && data.transferredByUserId.size() >= 1 && data.transferredByUserId.size() <= 128
+        && isOptionalString(data, 'transferredByName', 120)
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.serverUpdatedAt == request.time;
+    }
+
+    function isValidSupplier(data, docId) {
+      return data.keys().hasAll([
+          'id', 'name', 'phone', 'address', 'notes', 'createdAt', 'updatedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'phone', 'address', 'notes', 'createdAt', 'updatedAt', 'serverUpdatedAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && data.phone is string && data.phone.size() <= 80
+        && data.address is string && data.address.size() <= 300
+        && data.notes is string && data.notes.size() <= 500
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverUpdatedAt == request.time;
+    }
+
+    function isValidStockIn(data, docId) {
+      return data.keys().hasAll([
+          'id', 'supplierName', 'productId', 'sku', 'productName', 'branch',
+          'qty', 'unitCost', 'totalCost', 'previousCostPrice', 'costUpdated',
+          'purchasedDate', 'recordedByUserId', 'createdAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'supplierId', 'supplierName', 'productId', 'sku', 'productName', 'branch',
+          'qty', 'unitCost', 'totalCost', 'previousCostPrice', 'costUpdated',
+          'purchasedDate', 'note', 'recordedByUserId', 'recordedByName', 'createdAt', 'serverUpdatedAt'
+        ])
+        && data.id == docId
+        && isValidId(data.id)
+        && (!('supplierId' in data) || data.supplierId == null || (data.supplierId is string && data.supplierId.size() <= 128))
+        && data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 140
+        && data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 128
+        && data.sku is string && data.sku.size() <= 64
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 140
+        && isValidProductBranch(data.branch)
+        && data.qty is number && data.qty >= 1 && data.qty <= 1000000
+        && data.unitCost is number && data.unitCost >= 0 && data.unitCost <= 1000000000
+        && data.totalCost is number && data.totalCost >= 0 && data.totalCost <= 10000000000
+        && data.previousCostPrice is number && data.previousCostPrice >= 0 && data.previousCostPrice <= 1000000000
+        && data.costUpdated is bool
+        && data.purchasedDate is string && data.purchasedDate.size() >= 4 && data.purchasedDate.size() <= 32
+        && isOptionalString(data, 'note', 500)
+        && data.recordedByUserId is string && data.recordedByUserId.size() >= 1 && data.recordedByUserId.size() <= 128
+        && isOptionalString(data, 'recordedByName', 120)
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.serverUpdatedAt == request.time;
+    }
+
     // --- Collection Rules ---
 
     // Members (Roles & Branch Assignments)
@@ -363,20 +468,32 @@ service cloud.firestore {
           && incoming().branch == 'all'
           && incoming().active == true) ||
         (memberId == request.auth.uid
-          && incoming().role == 'staff'
-          && incoming().active == true
-          && incoming().email == request.auth.token.email
           && ('inviteId' in incoming())
           && isValidId(incoming().inviteId)
           && exists(invitePath(incoming().inviteId))
-          && get(invitePath(incoming().inviteId)).data.email == request.auth.token.email
-          && get(invitePath(incoming().inviteId)).data.active == true
-          && incoming().branch == get(invitePath(incoming().inviteId)).data.branch)
+          && canClaimMemberFromInvite(incoming(), get(invitePath(incoming().inviteId)).data))
       );
 
       allow update: if isVerified() && isValidId(memberId) && isValidMember(incoming(), memberId) && (
-        (isOwner() && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt) ||
+        (isOwner()
+          && incoming().uid == existing().uid
+          && incoming().email == existing().email
+          && incoming().createdAt == existing().createdAt
+          && (
+            (existing().email == 'emomaster13@gmail.com'
+              && isBootstrapOwner()
+              && incoming().role == 'owner'
+              && incoming().branch == 'all'
+              && incoming().active == true) ||
+            (existing().email != 'emomaster13@gmail.com'
+              && (
+                (isBootstrapOwner() && (memberId != request.auth.uid || (incoming().role == 'owner' && incoming().branch == 'all' && incoming().active == true))) ||
+                (memberId == request.auth.uid && incoming().role == existing().role && incoming().branch == existing().branch && incoming().active == existing().active) ||
+                (memberId != request.auth.uid && existing().role != 'owner')
+              ))
+          )) ||
         (memberId == request.auth.uid
+          && existing().active == true
           && incoming().uid == existing().uid
           && incoming().role == existing().role
           && incoming().branch == existing().branch
@@ -386,12 +503,16 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['lastLoginAt', 'updatedAt', 'serverUpdatedAt']))
       );
 
-      allow delete: if isOwner() && isValidId(memberId) && existing().role != 'owner';
+      allow delete: if isOwner()
+        && isValidId(memberId)
+        && memberId != request.auth.uid
+        && existing().email != 'emomaster13@gmail.com'
+        && (existing().role != 'owner' || isBootstrapOwner());
     }
 
-    // Staff Invites (Owner creates Google email invitations for Branch 1 & Branch 2)
+    // Team Invites (Owner creates Google email invitations for Co-Owners or Branch 1 / Branch 2 Staff)
     match /staffInvites/{inviteId} {
-      allow get: if isVerified() && isValidId(inviteId) && (isOwner() || existing().email == request.auth.token.email);
+      allow get: if isVerified() && isValidId(inviteId) && (isOwner() || existing().email.lower() == request.auth.token.email.lower());
       allow list: if isOwner();
       allow create: if isOwner() && isValidId(inviteId) && isValidStaffInvite(incoming(), inviteId);
       allow update: if isOwner() && isValidId(inviteId) && isValidStaffInvite(incoming(), inviteId)
@@ -412,7 +533,10 @@ service cloud.firestore {
     match /counters/{counterId} {
       allow get: if isVerified() && isValidId(counterId) && counterId == 'sequences' && (isOwner() || isActiveStaff());
       allow list: if false;
-      allow create: if isVerified() && isValidId(counterId) && counterId == 'sequences' && isValidCounters(incoming()) && (isOwner() || isActiveStaff());
+      allow create: if isVerified() && isValidId(counterId) && counterId == 'sequences' && isValidCounters(incoming()) && (
+        isOwner() ||
+        (isActiveStaff() && incoming().lastRepairSeq == 0)
+      );
       allow update: if isVerified() && isValidId(counterId) && counterId == 'sequences' && isValidCounters(incoming()) && (
         isOwner() ||
         (isActiveStaff()
@@ -509,6 +633,34 @@ service cloud.firestore {
       allow create: if isOwner() && isValidId(entryId) && isValidPriceHistory(incoming(), entryId);
       allow update: if false;
       allow delete: if isOwner() && isValidId(entryId);
+    }
+
+    // Branch Stock Transfer Log (Owner only, immutable ledger)
+    match /stockTransfers/{transferId} {
+      allow get: if isOwner() && isValidId(transferId);
+      allow list: if isOwner();
+      allow create: if isOwner() && isValidId(transferId) && isValidStockTransfer(incoming(), transferId);
+      allow update: if false;
+      allow delete: if isOwner() && isValidId(transferId);
+    }
+
+    // Suppliers Directory (Owner only)
+    match /suppliers/{supplierId} {
+      allow get: if isOwner() && isValidId(supplierId);
+      allow list: if isOwner();
+      allow create: if isOwner() && isValidId(supplierId) && isValidSupplier(incoming(), supplierId);
+      allow update: if isOwner() && isValidId(supplierId) && isValidSupplier(incoming(), supplierId)
+        && incoming().id == existing().id && incoming().createdAt == existing().createdAt;
+      allow delete: if isOwner() && isValidId(supplierId);
+    }
+
+    // Stock-In Purchase History (Owner only, immutable ledger)
+    match /stockIns/{stockInId} {
+      allow get: if isOwner() && isValidId(stockInId);
+      allow list: if isOwner();
+      allow create: if isOwner() && isValidId(stockInId) && isValidStockIn(incoming(), stockInId);
+      allow update: if false;
+      allow delete: if isOwner() && isValidId(stockInId);
     }
   }
 }

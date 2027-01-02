@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  Banknote,
   Calendar,
   ChevronDown,
   ChevronLeft,
@@ -9,6 +10,8 @@ import {
   Printer,
   RotateCcw,
   Search,
+  Trash2,
+  X,
 } from 'lucide-react';
 import {
   PAYMENT_LABELS,
@@ -44,11 +47,19 @@ interface SalesViewProps {
   settings: ShopSettings;
   canVoid?: boolean;
   canEdit?: boolean;
+  canDelete?: boolean;
   lockedBranch?: ShopBranch;
   lang: Language;
   onViewReceipt: (invoice: SaleInvoice) => void;
   onVoidInvoice: (invoiceId: string) => void;
   onUpdateInvoice?: (invoice: SaleInvoice) => void;
+  onDeleteInvoices?: (invoiceIds: string[], restoreStock: boolean) => void;
+  onCollectCreditPayment?: (
+    invoice: SaleInvoice,
+    amount: number,
+    method: PaymentMethod,
+    note: string,
+  ) => void;
 }
 
 function safeQty(value: number): number {
@@ -129,11 +140,14 @@ export function SalesView({
   settings,
   canVoid = true,
   canEdit = false,
+  canDelete = false,
   lockedBranch,
   lang,
   onViewReceipt,
   onVoidInvoice,
   onUpdateInvoice,
+  onDeleteInvoices,
+  onCollectCreditPayment,
 }: SalesViewProps) {
   const productMap = useMemo(() => {
     const map = new Map<string, Product>();
@@ -162,9 +176,16 @@ export function SalesView({
 
   const [search, setSearch] = useState('');
   const [paymentFilter, setPaymentFilter] = useState<'all' | PaymentMethod>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'completed' | 'voided'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'completed' | 'due' | 'voided'>('all');
   const [pendingVoid, setPendingVoid] = useState<SaleInvoice | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<SaleInvoice | null>(null);
+  const [clearDayOpen, setClearDayOpen] = useState(false);
+  const [restoreStockOnDelete, setRestoreStockOnDelete] = useState(true);
   const [editingInvoice, setEditingInvoice] = useState<SaleInvoice | null>(null);
+  const [collectingInvoice, setCollectingInvoice] = useState<SaleInvoice | null>(null);
+  const [collectAmount, setCollectAmount] = useState('');
+  const [collectMethod, setCollectMethod] = useState<PaymentMethod>('kbzpay');
+  const [collectNote, setCollectNote] = useState('');
 
   const toggleExpandedDate = (dateKey: string) => {
     setExpandedDates((prev) => {
@@ -174,6 +195,19 @@ export function SalesView({
       return next;
     });
   };
+
+  const totalDueSummary = useMemo(() => {
+    let count = 0;
+    let amount = 0;
+    for (const inv of sales) {
+      if (reportBranch !== 'all' && (inv.branch ?? 'branch1') !== reportBranch) continue;
+      if (inv.status === 'completed' && (Number(inv.balanceDue) || 0) > 0) {
+        count += 1;
+        amount += Math.max(0, Number(inv.balanceDue) || 0);
+      }
+    }
+    return { count, amount };
+  }, [sales, reportBranch]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -188,7 +222,11 @@ export function SalesView({
         );
         if (!matchesPayment) return false;
       }
-      if (statusFilter !== 'all' && inv.status !== statusFilter) return false;
+      if (statusFilter === 'due') {
+        if (inv.status !== 'completed' || (Number(inv.balanceDue) || 0) <= 0) return false;
+      } else if (statusFilter !== 'all' && inv.status !== statusFilter) {
+        return false;
+      }
       if (!q) return true;
       const dateKey = toYangonDateKey(inv.createdAt);
       const dateDisplay = formatDateKeyLabel(dateKey);
@@ -559,18 +597,50 @@ export function SalesView({
           )}
         </td>
         <td className="px-3 py-3 whitespace-nowrap">
-          <span
-            className={`font-medium ${
-              inv.status === 'voided' ? 'text-red-700' : 'text-emerald-700'
-            }`}
-          >
-            {inv.status === 'voided'
-              ? t(lang, 'ပယ်ဖျက်ပြီး', 'Voided')
-              : t(lang, 'ပြီးစီး', 'Completed')}
-          </span>
+          {inv.status === 'voided' ? (
+            <span className="font-medium text-red-700">
+              {t(lang, 'ပယ်ဖျက်ပြီး', 'Voided')}
+            </span>
+          ) : (Number(inv.balanceDue) || 0) > 0 ? (
+            <div>
+              <span className="font-semibold text-amber-700">
+                {inv.paymentStatus === 'unpaid'
+                  ? t(lang, 'အကြွေး (Unpaid)', 'Unpaid')
+                  : t(lang, 'စရန်ပေး (Partial)', 'Partial')}
+              </span>
+              <div className="mt-0.5 font-mono text-[10.5px] font-semibold text-amber-800 tabular-nums">
+                {t(lang, 'ကျန်', 'Due')}: {formatMMK(Number(inv.balanceDue) || 0)}
+              </div>
+              {inv.dueDate && (
+                <div className="font-mono text-[10px] text-zinc-500 tabular-nums">
+                  {inv.dueDate}
+                </div>
+              )}
+            </div>
+          ) : (
+            <span className="font-medium text-emerald-700">
+              {t(lang, 'ပြီးစီး', 'Completed')}
+            </span>
+          )}
         </td>
         <td className="px-5 py-3 text-right whitespace-nowrap">
           <div className="inline-flex items-center gap-1">
+            {onCollectCreditPayment && inv.status === 'completed' && (Number(inv.balanceDue) || 0) > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCollectingInvoice(inv);
+                  setCollectAmount(String(Math.round(Number(inv.balanceDue) || 0)));
+                  setCollectMethod('kbzpay');
+                  setCollectNote('');
+                }}
+                title={t(lang, 'အကြွေးငွေ ကောက်ခံမည်', 'Collect Payment')}
+                aria-label={t(lang, 'အကြွေးငွေ ကောက်ခံမည်', 'Collect Payment')}
+                className="flex h-8 w-8 items-center justify-center rounded-md text-amber-700 hover:bg-amber-50"
+              >
+                <Banknote className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onViewReceipt(inv)}
@@ -598,6 +668,20 @@ export function SalesView({
                 className="flex h-8 w-8 items-center justify-center rounded-md text-slate-500 hover:bg-red-50 hover:text-red-700"
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+            {canDelete && onDeleteInvoices && (
+              <button
+                type="button"
+                onClick={() => {
+                  setRestoreStockOnDelete(inv.status === 'completed');
+                  setPendingDelete(inv);
+                }}
+                title={t(lang, 'ဘောင်ချာ အပြီးဖျက်မည်', 'Delete Invoice')}
+                aria-label={t(lang, 'ဘောင်ချာ အပြီးဖျက်မည်', 'Delete Invoice')}
+                className="flex h-8 w-8 items-center justify-center rounded-md text-slate-500 hover:bg-red-50 hover:text-red-700"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             )}
           </div>
@@ -683,6 +767,20 @@ export function SalesView({
                 <option value="branch1">{getBranchLabel('branch1', lang)}</option>
                 <option value="branch2">{getBranchLabel('branch2', lang)}</option>
               </select>
+            )}
+            {canDelete && onDeleteInvoices && dailySummary.invoices.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setRestoreStockOnDelete(dailySummary.completedCount > 0);
+                  setClearDayOpen(true);
+                }}
+                title={t(lang, 'ရွေးထားသောနေ့မှ ဘောင်ချာအားလုံး ဖျက်မည်', 'Delete all invoices for this day')}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-red-200 bg-red-50/70 px-3 py-1.5 text-xs font-semibold text-red-700 transition-colors hover:bg-red-100 whitespace-nowrap shrink-0"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                {t(lang, 'ဘောင်ချာများ ဖျက်မည်', 'Delete Day')}
+              </button>
             )}
             <button
               type="button"
@@ -847,14 +945,26 @@ export function SalesView({
 
           <select
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as 'all' | 'completed' | 'voided')}
+            onChange={(e) => setStatusFilter(e.target.value as 'all' | 'completed' | 'due' | 'voided')}
             aria-label="Invoice status filter"
             className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700 focus:border-[#F97316] focus:outline-none"
           >
             <option value="all">{t(lang, 'အခြေအနေအားလုံး', 'All Status')}</option>
             <option value="completed">{t(lang, 'ပြီးစီး', 'Completed')}</option>
+            <option value="due">
+              {t(lang, `အကြွေးကျန် (${totalDueSummary.count})`, `Credit / Due (${totalDueSummary.count})`)}
+            </option>
             <option value="voided">{t(lang, 'ပယ်ဖျက်ပြီး', 'Voided')}</option>
           </select>
+          {totalDueSummary.amount > 0 && statusFilter !== 'due' && (
+            <button
+              type="button"
+              onClick={() => setStatusFilter('due')}
+              className="min-h-[38px] rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-semibold text-amber-800 hover:bg-amber-100 whitespace-nowrap"
+            >
+              {t(lang, 'ကျန်ငွေ', 'Due')}: {formatMMK(totalDueSummary.amount)}
+            </button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-4 lg:justify-end">
@@ -1064,6 +1174,125 @@ export function SalesView({
         }}
         onCancel={() => setPendingVoid(null)}
       />
+
+      {canDelete && onDeleteInvoices && pendingDelete && (
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md space-y-4 rounded-2xl bg-white p-5 shadow-xl">
+            <h3 className="text-base font-semibold text-zinc-900">
+              {t(lang, 'ဘောင်ချာ အပြီးဖျက်မည်လား?', 'Delete this invoice permanently?')}
+            </h3>
+            <p className="text-xs leading-relaxed text-zinc-600">
+              {t(
+                lang,
+                `${pendingDelete.invoiceNo} (${formatMMK(pendingDelete.total)}) ကို Database ထဲမှ အပြီးတိုင် ဖျက်ပါမည်။ ပြန်ယူ၍ မရနိုင်ပါ။`,
+                `Invoice ${pendingDelete.invoiceNo} (${formatMMK(pendingDelete.total)}) will be permanently deleted from the database. This action cannot be undone.`,
+              )}
+            </p>
+            {pendingDelete.status === 'completed' && (
+              <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-xs font-medium text-zinc-800">
+                <input
+                  type="checkbox"
+                  checked={restoreStockOnDelete}
+                  onChange={(e) => setRestoreStockOnDelete(e.target.checked)}
+                  className="h-4 w-4 accent-orange-500"
+                />
+                {t(
+                  lang,
+                  'ရောင်းချထားသော ကုန်ပစ္စည်း လက်ကျန်ပြန်ပေါင်းထည့်မည်',
+                  'Restore sold item quantities back to inventory',
+                )}
+              </label>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingDelete(null)}
+                className="min-h-[38px] rounded-xl border border-zinc-200 px-4 text-xs font-semibold text-zinc-700 hover:bg-zinc-50"
+              >
+                {t(lang, 'မဖျက်ပါ', 'Cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteInvoices([pendingDelete.id], restoreStockOnDelete);
+                  setPendingDelete(null);
+                }}
+                className="min-h-[38px] rounded-xl bg-red-600 px-4 text-xs font-semibold text-white hover:bg-red-700"
+              >
+                {t(lang, 'အပြီးဖျက်မည်', 'Delete')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {canDelete && onDeleteInvoices && clearDayOpen && (
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md space-y-4 rounded-2xl bg-white p-5 shadow-xl">
+            <h3 className="text-base font-semibold text-zinc-900">
+              {t(
+                lang,
+                `${formatDateKeyLabel(reportDate)} မှ ဘောင်ချာများ အားလုံးဖျက်မည်လား?`,
+                `Delete all invoices on ${formatDateKeyLabel(reportDate)}?`,
+              )}
+            </h3>
+            <p className="text-xs leading-relaxed text-zinc-600">
+              {t(
+                lang,
+                `${
+                  reportBranch === 'all'
+                    ? 'ဆိုင်ခွဲအားလုံး'
+                    : getBranchLabel(reportBranch, lang)
+                } မှ ဘောင်ချာ ${dailySummary.invoices.length} စောင် (စုစုပေါင်း ${formatMMK(dailySummary.totalRevenue)}) ကို Firebase Database မှ အပြီးတိုင် ဖျက်ပါမည်။ ပြန်ယူ၍ မရနိုင်ပါ။`,
+                `This permanently deletes ${dailySummary.invoices.length} invoice(s) totaling ${formatMMK(dailySummary.totalRevenue)} for ${
+                  reportBranch === 'all' ? 'All Branches' : getBranchLabel(reportBranch, lang)
+                } from Firebase. This cannot be undone.`,
+              )}
+            </p>
+            {dailySummary.completedCount > 0 && (
+              <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-xs font-medium text-zinc-800">
+                <input
+                  type="checkbox"
+                  checked={restoreStockOnDelete}
+                  onChange={(e) => setRestoreStockOnDelete(e.target.checked)}
+                  className="h-4 w-4 accent-orange-500"
+                />
+                {t(
+                  lang,
+                  `ပြီးစီးဘောင်ချာ (${dailySummary.completedCount} စောင်) မှ ပစ္စည်းများကို လက်ကျန်ပြန်ပေါင်းမည်`,
+                  `Restore stock for ${dailySummary.completedCount} completed invoice(s)`,
+                )}
+              </label>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setClearDayOpen(false)}
+                className="min-h-[38px] rounded-xl border border-zinc-200 px-4 text-xs font-semibold text-zinc-700 hover:bg-zinc-50"
+              >
+                {t(lang, 'မဖျက်ပါ', 'Cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteInvoices(
+                    dailySummary.invoices.map((i) => i.id),
+                    restoreStockOnDelete,
+                  );
+                  setClearDayOpen(false);
+                }}
+                className="min-h-[38px] rounded-xl bg-red-600 px-4 text-xs font-semibold text-white hover:bg-red-700"
+              >
+                {t(
+                  lang,
+                  `ဘောင်ချာ ${dailySummary.invoices.length} စောင်လုံး ဖျက်မည်`,
+                  `Delete ${dailySummary.invoices.length} Invoices`,
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
 
     <DailyReportModal
@@ -1086,6 +1315,145 @@ export function SalesView({
         }}
         onClose={() => setEditingInvoice(null)}
       />
+    )}
+
+    {collectingInvoice && onCollectCreditPayment && (
+      <div
+        className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-xs"
+        role="dialog"
+        aria-modal="true"
+      >
+        <div className="w-full max-w-md overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl">
+          <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3.5">
+            <div>
+              <h3 className="text-sm font-bold text-zinc-900">
+                {t(lang, 'အကြွေးငွေ ကောက်ခံမည်', 'Collect Credit Payment')}
+              </h3>
+              <p className="font-mono text-[11px] text-zinc-500">
+                {collectingInvoice.invoiceNo} · {collectingInvoice.customerName}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCollectingInvoice(null)}
+              aria-label={t(lang, 'ပိတ်မည်', 'Close')}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+          <div className="space-y-4 p-5 text-xs">
+            <div className="grid grid-cols-3 gap-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-center">
+              <div>
+                <p className="text-[10.5px] text-zinc-500">{t(lang, 'စုစုပေါင်း', 'Total')}</p>
+                <p className="mt-0.5 font-mono font-bold text-zinc-900 tabular-nums">
+                  {formatMMK(collectingInvoice.total)}
+                </p>
+              </div>
+              <div>
+                <p className="text-[10.5px] text-zinc-500">{t(lang, 'ပေးပြီး', 'Paid')}</p>
+                <p className="mt-0.5 font-mono font-bold text-emerald-700 tabular-nums">
+                  {formatMMK(collectingInvoice.amountReceived)}
+                </p>
+              </div>
+              <div>
+                <p className="text-[10.5px] text-amber-800">{t(lang, 'ကျန်ငွေ', 'Due')}</p>
+                <p className="mt-0.5 font-mono font-bold text-amber-800 tabular-nums">
+                  {formatMMK(Number(collectingInvoice.balanceDue) || 0)}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="flex flex-col gap-1">
+                <span className="font-medium text-zinc-700">
+                  {t(lang, 'ပေးချေငွေ (Ks)', 'Amount (Ks)')}
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  max={Math.round(Number(collectingInvoice.balanceDue) || 0)}
+                  value={collectAmount}
+                  onChange={(e) => setCollectAmount(e.target.value)}
+                  className="min-h-[38px] rounded-lg border border-zinc-200 px-3 font-mono text-xs text-zinc-900 focus:border-orange-500 focus:outline-none tabular-nums"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="font-medium text-zinc-700">
+                  {t(lang, 'ငွေပေးချေမှု', 'Method')}
+                </span>
+                <select
+                  value={collectMethod}
+                  onChange={(e) => setCollectMethod(e.target.value as PaymentMethod)}
+                  className="min-h-[38px] rounded-lg border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-orange-500 focus:outline-none"
+                >
+                  {PAYMENT_ORDER.map((m) => (
+                    <option key={m} value={m}>
+                      {getPaymentMethodLabel(m, lang)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <label className="flex flex-col gap-1">
+              <span className="font-medium text-zinc-700">
+                {t(lang, 'မှတ်ချက် (ထည့်နိုင်)', 'Note (optional)')}
+              </span>
+              <input
+                type="text"
+                value={collectNote}
+                onChange={(e) => setCollectNote(e.target.value)}
+                placeholder={t(lang, 'ဥပမာ - ဒုတိယအရစ်', 'e.g. Second installment')}
+                className="min-h-[36px] rounded-lg border border-zinc-200 px-3 text-xs text-zinc-900 focus:border-orange-500 focus:outline-none"
+              />
+            </label>
+
+            {(collectingInvoice.paymentHistory?.length ?? 0) > 0 && (
+              <div className="space-y-1.5 border-t border-zinc-100 pt-3">
+                <p className="text-[11px] font-semibold text-zinc-600">
+                  {t(lang, 'ယခင် ပေးချေမှုမှတ်တမ်း', 'Previous Repayments')}
+                </p>
+                <div className="max-h-28 space-y-1 overflow-y-auto">
+                  {collectingInvoice.paymentHistory?.map((h) => (
+                    <div key={h.id} className="flex items-center justify-between text-[11px] text-zinc-600">
+                      <span>
+                        {formatDateTime(h.paidAt)} · {getPaymentMethodLabel(h.method, lang)}
+                        {h.note ? ` (${h.note})` : ''}
+                      </span>
+                      <span className="font-mono font-semibold text-emerald-700 tabular-nums">
+                        +{formatMMK(h.amount)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setCollectingInvoice(null)}
+                className="min-h-[38px] rounded-xl border border-zinc-200 px-4 text-xs font-semibold text-zinc-700 hover:bg-zinc-50"
+              >
+                {t(lang, 'မလုပ်ပါ', 'Cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const amt = Math.round(Number(collectAmount) || 0);
+                  if (amt <= 0) return;
+                  onCollectCreditPayment(collectingInvoice, amt, collectMethod, collectNote);
+                  setCollectingInvoice(null);
+                }}
+                className="btn-orange min-h-[38px] rounded-xl px-4 text-xs font-semibold"
+              >
+                {t(lang, 'ငွေလက်ခံမည်', 'Record Payment')}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
     )}
     </>
   );

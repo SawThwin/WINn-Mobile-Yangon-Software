@@ -13,6 +13,7 @@ interface SettingsViewProps {
   members: CloudMember[];
   invites: StaffInvite[];
   currentUserId: string;
+  currentUserEmail: string;
   lang: Language;
   onUpdateSettings: (settings: ShopSettings) => void;
   onImportDatabase: (nextDb: ShopDatabase) => void;
@@ -20,12 +21,20 @@ interface SettingsViewProps {
   onInviteStaff: (payload: {
     email: string;
     displayName: string;
-    branch: ShopBranch;
+    role: 'owner' | 'staff';
+    branch: ShopBranch | 'all';
   }) => Promise<string | null>;
   onToggleInvite: (invite: StaffInvite) => void;
   onDeleteInvite: (inviteId: string) => void;
   onToggleMemberActive: (member: CloudMember) => void;
-  onUpdateMemberName: (memberId: string, displayName: string) => Promise<string | null>;
+  onUpdateMemberAccess: (
+    memberId: string,
+    payload: {
+      displayName: string;
+      role: 'owner' | 'staff';
+      branch: ShopBranch | 'all';
+    },
+  ) => Promise<string | null>;
   onDeleteMember: (memberId: string) => void;
 }
 
@@ -34,6 +43,7 @@ export function SettingsView({
   members,
   invites,
   currentUserId,
+  currentUserEmail,
   lang,
   onUpdateSettings,
   onImportDatabase,
@@ -42,7 +52,7 @@ export function SettingsView({
   onToggleInvite,
   onDeleteInvite,
   onToggleMemberActive,
-  onUpdateMemberName,
+  onUpdateMemberAccess,
   onDeleteMember,
 }: SettingsViewProps) {
   const [form, setForm] = useState<ShopSettings>(db.settings);
@@ -102,12 +112,13 @@ export function SettingsView({
         members={members}
         invites={invites}
         currentUserId={currentUserId}
+        currentUserEmail={currentUserEmail}
         lang={lang}
         onInviteStaff={onInviteStaff}
         onToggleInvite={onToggleInvite}
         onDeleteInvite={onDeleteInvite}
         onToggleMemberActive={onToggleMemberActive}
-        onUpdateMemberName={onUpdateMemberName}
+        onUpdateMemberAccess={onUpdateMemberAccess}
         onDeleteMember={onDeleteMember}
       />
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">

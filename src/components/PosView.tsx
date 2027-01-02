@@ -54,6 +54,8 @@ interface PosViewProps {
     payAmount?: number;
     amountReceived: number;
     changeAmount?: number;
+    balanceDue?: number;
+    dueDate?: string;
     note: string;
   }) => void;
 }
@@ -121,6 +123,8 @@ export function PosView({
   ]);
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
+  const [allowCredit, setAllowCredit] = useState(false);
+  const [dueDate, setDueDate] = useState('');
   const [note, setNote] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
@@ -603,7 +607,13 @@ export function PosView({
       );
       return;
     }
-    if (settlement.remaining > 0) {
+    const cleanName = customerName.trim();
+    const cleanPhone = customerPhone.trim();
+    const isCreditSale = allowCredit && settlement.remaining > 0;
+    const paidNow = allowCredit && !hasExplicitAmounts ? 0 : settlement.totalPaid;
+    const effectiveBalanceDue = allowCredit ? Math.max(0, total - paidNow) : 0;
+
+    if (!allowCredit && settlement.remaining > 0) {
       setErrorMsg(
         t(
           lang,
@@ -613,19 +623,28 @@ export function PosView({
       );
       return;
     }
-    const cleanName = customerName.trim();
-    const cleanPhone = customerPhone.trim();
+    if (allowCredit && effectiveBalanceDue > 0 && (!cleanName || !cleanPhone)) {
+      setErrorMsg(
+        t(
+          lang,
+          'စရန်/အကြွေး အရောင်းအတွက် ဖောက်သည်အမည်နှင့် ဖုန်းနံပါတ် မဖြစ်မနေ ဖြည့်ပါ။',
+          'Customer name and phone are required for deposit/credit sales.',
+        ),
+      );
+      return;
+    }
     const matchedCustomer = customers.find(
       (c) =>
         (cleanPhone && c.phone.replace(/\s+/g, '') === cleanPhone.replace(/\s+/g, '')) ||
         (cleanName && c.name.toLowerCase() === cleanName.toLowerCase()),
     );
+    const activeNetPayments = allowCredit && !hasExplicitAmounts ? [] : settlement.netPayments;
     const primaryMethod =
-      settlement.netPayments[0]?.method ?? paymentRows[0]?.method ?? 'kbzpay';
-    const cashAmount = settlement.netPayments
+      activeNetPayments[0]?.method ?? paymentRows[0]?.method ?? 'kbzpay';
+    const cashAmount = activeNetPayments
       .filter((p) => p.method === 'cash')
       .reduce((sum, p) => sum + p.amount, 0);
-    const payAmount = settlement.netPayments
+    const payAmount = activeNetPayments
       .filter((p) => p.method !== 'cash')
       .reduce((sum, p) => sum + p.amount, 0);
 
@@ -637,16 +656,20 @@ export function PosView({
       customerPhone: cleanPhone || matchedCustomer?.phone || '',
       discount,
       paymentMethod: primaryMethod,
-      payments: settlement.netPayments,
+      payments: activeNetPayments,
       cashAmount,
       payAmount,
-      amountReceived: settlement.totalPaid,
-      changeAmount: settlement.change,
+      amountReceived: paidNow,
+      changeAmount: effectiveBalanceDue > 0 ? 0 : settlement.change,
+      balanceDue: effectiveBalanceDue > 0 ? effectiveBalanceDue : undefined,
+      dueDate: isCreditSale || effectiveBalanceDue > 0 ? dueDate.trim() || undefined : undefined,
       note: note.trim(),
     });
     setCart([]);
     setDiscountInput('0');
     setPaymentRows([{ id: 'pay-1', method: 'kbzpay', amount: '' }]);
+    setAllowCredit(false);
+    setDueDate('');
     setNote('');
     setCustomerName('');
     setCustomerPhone('');
@@ -1253,13 +1276,43 @@ export function PosView({
               </div>
               {paymentRows.length === 1 && !hasExplicitAmounts && (
                 <p className="text-[11px] text-slate-500">
-                  {t(
-                    lang,
-                    'အပြည့်ပေးမည်ဆိုပါက ကွက်လပ်ထားနိုင်ပါသည်။ ၂ မျိုး / ၃ မျိုး ခွဲပေးရန် "+ ထပ်ထည့်မည်" ကို နှိပ်ပါ။',
-                    'Leave blank for exact total, or click "+ Add method" to split across 2–3+ payments.',
-                  )}
+                  {allowCredit
+                    ? t(
+                        lang,
+                        'စရန်ငွေရှိပါက ပမာဏရိုက်ထည့်ပါ (အကြွေးအပြည့်ဆို 0 သို့ ကွက်လပ်ထားနိုင်သည်)။',
+                        'Enter deposit amount now, or leave blank / 0 for full credit.',
+                      )
+                    : t(
+                        lang,
+                        'အပြည့်ပေးမည်ဆိုပါက ကွက်လပ်ထားနိုင်ပါသည်။ ၂ မျိုး / ၃ မျိုး ခွဲပေးရန် "+ ထပ်ထည့်မည်" ကို နှိပ်ပါ။',
+                        'Leave blank for exact total, or click "+ Add method" to split across 2–3+ payments.',
+                      )}
                 </p>
               )}
+
+              {/* Optional Deposit / Credit Toggle */}
+              <div className="rounded-lg border border-amber-200/75 bg-amber-50/55 px-3 py-2 space-y-2">
+                <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-amber-900">
+                  <span>{t(lang, 'စရန် / အကြွေး အရောင်း (Deposit / Credit)', 'Allow Deposit / Credit')}</span>
+                  <input
+                    type="checkbox"
+                    checked={allowCredit}
+                    onChange={(e) => setAllowCredit(e.target.checked)}
+                    className="h-4 w-4 accent-orange-500"
+                  />
+                </label>
+                {allowCredit && (
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-amber-800">{t(lang, 'ပြန်ဆပ်ရက် (ထည့်နိုင်)', 'Due Date (optional)')}</span>
+                    <input
+                      type="date"
+                      value={dueDate}
+                      onChange={(e) => setDueDate(e.target.value)}
+                      className="min-h-[30px] rounded-md border border-amber-200 bg-white px-2 text-[11px] text-slate-800 focus:border-[#F97316] focus:outline-none"
+                    />
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Totals & exact settlement */}
@@ -1293,27 +1346,27 @@ export function PosView({
                 <span>{t(lang, 'ကျသင့်ငွေ', 'Total')}</span>
                 <span className="font-mono tabular-nums">{formatMMK(total)}</span>
               </div>
-              {(hasExplicitAmounts || paymentRows.length > 1) && (
+              {(hasExplicitAmounts || paymentRows.length > 1 || allowCredit) && (
                 <div className="space-y-1.5 border-t border-dashed border-slate-200 pt-2">
                   <div className="flex items-center justify-between">
                     <span className="text-slate-600">
                       {t(lang, 'ပေးချေငွေ စုစုပေါင်း', 'Total Paid')}
                     </span>
                     <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                      {formatMMK(settlement.totalPaid)}
+                      {formatMMK(allowCredit && !hasExplicitAmounts ? 0 : settlement.totalPaid)}
                     </span>
                   </div>
-                  {settlement.remaining > 0 && (
+                  {(allowCredit && !hasExplicitAmounts ? total : settlement.remaining) > 0 && (
                     <div className="flex items-center justify-between">
                       <span className="font-medium text-amber-800">
                         {t(lang, 'ပေးချေရန်ကျန်ငွေ', 'Remaining Due')}
                       </span>
                       <span className="font-mono font-bold text-amber-700 tabular-nums">
-                        {formatMMK(settlement.remaining)}
+                        {formatMMK(allowCredit && !hasExplicitAmounts ? total : settlement.remaining)}
                       </span>
                     </div>
                   )}
-                  {settlement.change > 0 && (
+                  {!(allowCredit && !hasExplicitAmounts) && settlement.change > 0 && (
                     <div className="flex items-center justify-between">
                       <span className="font-medium text-emerald-800">
                         {t(lang, 'ပြန်အမ်းငွေ', 'Change Due')}
@@ -1323,7 +1376,7 @@ export function PosView({
                       </span>
                     </div>
                   )}
-                  {settlement.remaining === 0 && settlement.change === 0 && total > 0 && (
+                  {!(allowCredit && !hasExplicitAmounts) && settlement.remaining === 0 && settlement.change === 0 && total > 0 && (
                     <div className="flex items-center justify-between">
                       <span className="text-slate-600">
                         {t(lang, 'ပြန်အမ်းငွေ', 'Change Due')}

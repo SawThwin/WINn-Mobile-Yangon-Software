@@ -305,24 +305,41 @@ function SaleReceiptBody({
             ))}
           </div>
         )}
-        {showReceivedAndChange && (
+        {(showReceivedAndChange || (Number(invoice.balanceDue) || 0) > 0) && (
           <>
             <div className="flex justify-between pt-0.5">
               <span className="text-slate-500">
-                {t(lang, 'စုစုပေါင်း လက်ခံငွေ', 'Received')}
+                {t(lang, 'စုစုပေါင်း လက်ခံငွေ', 'Paid / Received')}
               </span>
               <span className="font-mono tabular-nums">
-                {formatMMK(invoice.amountReceived || invoice.total)}
+                {formatMMK((Number(invoice.balanceDue) || 0) > 0 ? invoice.amountReceived : (invoice.amountReceived || invoice.total))}
               </span>
             </div>
-            <div className="flex justify-between font-medium">
-              <span className="text-slate-600">
-                {t(lang, 'ပြန်အမ်းငွေ', 'Change')}
-              </span>
-              <span className="font-mono text-emerald-700 tabular-nums">
-                {formatMMK(invoice.changeAmount)}
-              </span>
-            </div>
+            {(Number(invoice.balanceDue) || 0) > 0 ? (
+              <>
+                <div className="flex justify-between font-bold text-amber-800">
+                  <span>{t(lang, 'ပေးချေရန် ကျန်ငွေ', 'Balance Due')}</span>
+                  <span className="font-mono tabular-nums">
+                    {formatMMK(Number(invoice.balanceDue) || 0)}
+                  </span>
+                </div>
+                {invoice.dueDate && (
+                  <div className="flex justify-between text-[11px] text-amber-700">
+                    <span>{t(lang, 'ပြန်ဆပ်ရန်ရက်', 'Due Date')}</span>
+                    <span className="font-mono tabular-nums">{invoice.dueDate}</span>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="flex justify-between font-medium">
+                <span className="text-slate-600">
+                  {t(lang, 'ပြန်အမ်းငွေ', 'Change')}
+                </span>
+                <span className="font-mono text-emerald-700 tabular-nums">
+                  {formatMMK(invoice.changeAmount)}
+                </span>
+              </div>
+            )}
           </>
         )}
         {invoice.note && (

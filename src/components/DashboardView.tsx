@@ -17,22 +17,9 @@ import {
   X,
 } from 'lucide-react';
 import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
-import {
-  formatDateShort,
   formatDateTime,
   formatMMK,
   formatMMKCompact,
-  formatMonthLabel,
   formatPaymentSummary,
   formatSpecs,
   getInvoicePayments,
@@ -47,15 +34,19 @@ import type {
   ProductCategory,
   RepairTicket,
   SaleInvoice,
+  ShopExpense,
   ViewKey,
 } from '../types/shop';
 import type { InventoryStockFilter } from './InventoryView';
 import { ProductImage } from './ProductImage';
+import { RevenueTrendChart } from './RevenueTrendChart';
+import { TopSellingProducts } from './TopSellingProducts';
 
 interface DashboardViewProps {
   products: Product[];
   sales: SaleInvoice[];
   repairs: RepairTicket[];
+  expenses?: ShopExpense[];
   lang: Language;
   onNavigate: (view: ViewKey) => void;
   onOpenInventory: (options?: {
@@ -66,15 +57,6 @@ interface DashboardViewProps {
   }) => void;
   onQuickRestock: (product: Product, qtyToAdd: number) => void;
   onViewInvoice: (invoice: SaleInvoice) => void;
-}
-
-type ChartMode = 'monthly' | 'daily';
-
-interface RevenuePoint {
-  label: string;
-  revenue: number;
-  profit: number;
-  count: number;
 }
 
 const PAYMENT_ORDER: PaymentMethod[] = [
@@ -88,63 +70,24 @@ const PAYMENT_ORDER: PaymentMethod[] = [
 
 const OVERVIEW_PAGE_SIZE = 6;
 
-function RevenueTooltip({
-  active,
-  payload,
-  label,
-  lang,
-}: {
-  active?: boolean;
-  payload?: Array<{ payload: RevenuePoint }>;
-  label?: string;
-  lang: Language;
-}) {
-  if (!active || !payload || payload.length === 0) return null;
-  const point = payload[0].payload;
-  return (
-    <div className="glass-card rounded-xl p-3 text-xs">
-      <p className="font-semibold text-zinc-900">{label}</p>
-      <div className="mt-2 space-y-1">
-        <div className="flex items-center justify-between gap-5">
-          <span className="text-zinc-500">{t(lang, 'အရောင်းရငွေ', 'Sales')}</span>
-          <span className="font-mono font-semibold text-orange-600 tabular-nums">
-            {formatMMK(point.revenue)}
-          </span>
-        </div>
-        <div className="flex items-center justify-between gap-5">
-          <span className="text-zinc-500">{t(lang, 'ခန့်မှန်းအမြတ်', 'Est. Profit')}</span>
-          <span className="font-mono font-semibold text-emerald-700 tabular-nums">
-            {formatMMK(point.profit)}
-          </span>
-        </div>
-        <div className="flex items-center justify-between gap-5 border-t border-zinc-200/70 pt-1">
-          <span className="text-zinc-500">{t(lang, 'ဘောင်ချာ', 'Invoices')}</span>
-          <span className="font-mono font-medium text-zinc-800 tabular-nums">
-            {point.count}
-          </span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export function DashboardView({
   products,
   sales,
   repairs,
+  expenses = [],
   lang,
   onNavigate,
   onOpenInventory,
   onQuickRestock,
   onViewInvoice,
 }: DashboardViewProps) {
-  const [chartMode, setChartMode] = useState<ChartMode>('monthly');
   const [categoryFilter, setCategoryFilter] = useState<'all' | ProductCategory>('all');
   const [page, setPage] = useState(1);
   const [bannerDismissed, setBannerDismissed] = useState(false);
 
   const metrics = useMemo(() => {
     const today = new Date();
+    const monthPrefix = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
     const activeSales = sales.filter((s) => s.status === 'completed');
     const todaySales = activeSales.filter((s) => isSameDay(s.createdAt, today));
     const currentMonthSales = activeSales.filter((s) => {
@@ -154,6 +97,25 @@ export function DashboardView({
         d.getMonth() === today.getMonth()
       );
     });
+    const currentMonthExpenses = expenses.filter((e) =>
+      (e.date || e.createdAt).startsWith(monthPrefix),
+    );
+    const monthExpensesTotal = currentMonthExpenses.reduce(
+      (sum, e) => sum + (Number(e.amount) || 0),
+      0,
+    );
+    const monthGrossProfit = currentMonthSales.reduce(
+      (sum, s) => sum + (s.total - s.costTotal),
+      0,
+    );
+    const monthNetProfit = monthGrossProfit - monthExpensesTotal;
+    const creditInvoices = activeSales.filter(
+      (s) => Number(s.balanceDue) > 0,
+    );
+    const outstandingCredit = creditInvoices.reduce(
+      (sum, s) => sum + Math.max(0, Number(s.balanceDue) || 0),
+      0,
+    );
 
     const todayRevenue = todaySales.reduce((sum, s) => sum + s.total, 0);
     const todayProfit = todaySales.reduce(
@@ -201,37 +163,6 @@ export function DashboardView({
       .filter((c) => c.skuCount > 0 || c.units > 0)
       .sort((a, b) => b.units - a.units);
 
-    // Monthly 6-month trend
-    const monthlyData: RevenuePoint[] = Array.from({ length: 6 }, (_, i) => {
-      const d = new Date(today.getFullYear(), today.getMonth() - (5 - i), 1);
-      const bucket = activeSales.filter((s) => {
-        const sd = new Date(s.createdAt);
-        return (
-          sd.getFullYear() === d.getFullYear() &&
-          sd.getMonth() === d.getMonth()
-        );
-      });
-      return {
-        label: formatMonthLabel(d.getFullYear(), d.getMonth()),
-        revenue: bucket.reduce((sum, s) => sum + s.total, 0),
-        profit: bucket.reduce((sum, s) => sum + (s.total - s.costTotal), 0),
-        count: bucket.length,
-      };
-    });
-
-    // Daily 7-day trend
-    const dailyData: RevenuePoint[] = Array.from({ length: 7 }, (_, i) => {
-      const d = new Date();
-      d.setDate(d.getDate() - (6 - i));
-      const daySales = activeSales.filter((s) => isSameDay(s.createdAt, d));
-      return {
-        label: formatDateShort(d.toISOString()),
-        revenue: daySales.reduce((sum, s) => sum + s.total, 0),
-        profit: daySales.reduce((sum, s) => sum + (s.total - s.costTotal), 0),
-        count: daySales.length,
-      };
-    });
-
     // Payment method totals
     const paymentTotals = PAYMENT_ORDER.map((method) => {
       const total = activeSales.reduce((sum, s) => {
@@ -255,7 +186,12 @@ export function DashboardView({
       todayProfit,
       todayCount: todaySales.length,
       monthRevenue,
+      monthGrossProfit,
+      monthExpensesTotal,
+      monthNetProfit,
       monthCount: currentMonthSales.length,
+      outstandingCredit,
+      creditInvoiceCount: creditInvoices.length,
       totalStockValue,
       totalUnits,
       phoneCount,
@@ -265,11 +201,9 @@ export function DashboardView({
       activeRepairs,
       readyRepairs,
       categoryStats,
-      monthlyData,
-      dailyData,
       paymentTotals,
     };
-  }, [products, sales, repairs, lang]);
+  }, [products, sales, repairs, expenses, lang]);
 
   const filteredOverview = useMemo(() => {
     const base =
@@ -293,14 +227,6 @@ export function DashboardView({
   );
 
   const recentSales = sales.slice(0, 5);
-  const sixMonthTotal = useMemo(
-    () => metrics.monthlyData.reduce((sum, m) => sum + m.revenue, 0),
-    [metrics.monthlyData],
-  );
-  const sixMonthProfit = useMemo(
-    () => metrics.monthlyData.reduce((sum, m) => sum + m.profit, 0),
-    [metrics.monthlyData],
-  );
 
   const maxCategoryUnits = Math.max(
     1,
@@ -523,10 +449,106 @@ export function DashboardView({
         </div>
       </section>
 
+      {/* Monthly Net Profit & Credit Summary Strip */}
+      <section className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="glass-card rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold tracking-wider text-zinc-500 uppercase">
+              {t(lang, 'ဒီလ အရောင်းအမြတ်', 'This Month Gross Profit')}
+            </p>
+            <p className="mt-1 font-mono text-lg font-bold text-emerald-700 tabular-nums truncate">
+              {formatMMK(metrics.monthGrossProfit)}
+            </p>
+            <p className="mt-0.5 text-[11px] text-zinc-500 tabular-nums">
+              {t(lang, `ဘောင်ချာ ${metrics.monthCount} စောင်`, `${metrics.monthCount} completed invoices`)}
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('expenses')}
+          className="glass-card glass-card-interactive rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 text-left"
+        >
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold tracking-wider text-zinc-500 uppercase">
+              {t(lang, 'ဒီလ ဆိုင်စရိတ်', 'This Month Expenses')}
+            </p>
+            <p className="mt-1 font-mono text-lg font-bold text-rose-600 tabular-nums truncate">
+              {formatMMK(metrics.monthExpensesTotal)}
+            </p>
+            <p className="mt-0.5 inline-flex items-center gap-0.5 text-[11px] font-medium text-orange-600">
+              {t(lang, 'စရိတ်စာရင်း ကြည့်မည်', 'Manage expenses')}
+              <ChevronRight className="h-3 w-3" aria-hidden="true" />
+            </p>
+          </div>
+        </button>
+
+        <div className="glass-card rounded-2xl border border-indigo-200/70 bg-gradient-to-br from-indigo-50/70 to-white/80 px-4 py-3.5 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold tracking-wider text-indigo-700 uppercase">
+              {t(lang, 'ဒီလ အသားတင်အမြတ်', 'This Month Net Profit')}
+            </p>
+            <p
+              className={`mt-1 font-mono text-lg font-bold tabular-nums truncate ${
+                metrics.monthNetProfit >= 0 ? 'text-indigo-700' : 'text-red-600'
+              }`}
+            >
+              {formatMMK(metrics.monthNetProfit)}
+            </p>
+            <p className="mt-0.5 text-[11px] text-zinc-500">
+              {t(lang, 'အရောင်းအမြတ် − ဆိုင်စရိတ်', 'Gross profit minus expenses')}
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('sales')}
+          className={`glass-card glass-card-interactive rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 text-left ${
+            metrics.outstandingCredit > 0 ? 'border border-amber-300/80 bg-amber-50/60' : ''
+          }`}
+        >
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold tracking-wider text-zinc-500 uppercase">
+              {t(lang, 'ရရန်ကျန် အကြွေးငွေ', 'Outstanding Credit')}
+            </p>
+            <p
+              className={`mt-1 font-mono text-lg font-bold tabular-nums truncate ${
+                metrics.outstandingCredit > 0 ? 'text-amber-700' : 'text-zinc-900'
+              }`}
+            >
+              {formatMMK(metrics.outstandingCredit)}
+            </p>
+            <p className="mt-0.5 inline-flex items-center gap-0.5 text-[11px] font-medium text-amber-700 tabular-nums">
+              {metrics.creditInvoiceCount > 0
+                ? t(
+                    lang,
+                    `ဘောင်ချာ ${metrics.creditInvoiceCount} စောင် ကျန်နေ`,
+                    `${metrics.creditInvoiceCount} unpaid/partial`,
+                  )
+                : t(lang, 'အကြွေးကျန် မရှိပါ', 'All settled')}
+              <ChevronRight className="h-3 w-3" aria-hidden="true" />
+            </p>
+          </div>
+        </button>
+      </section>
+
       {/* Main Asymmetric Workspace Grid (StockPro inspired) */}
       <section className="grid grid-cols-1 gap-5 xl:grid-cols-12">
         {/* Left Wide Column */}
         <div className="space-y-5 xl:col-span-8">
+          {/* Interactive Revenue & Profit Trend Chart */}
+          <RevenueTrendChart sales={sales} expenses={expenses} lang={lang} />
+
+          {/* Best-Selling Products Ranking */}
+          <TopSellingProducts
+            products={products}
+            sales={sales}
+            lang={lang}
+            onOpenInventory={onOpenInventory}
+          />
+
           {/* Inventory Overview Glass Table */}
           <div className="glass-card overflow-hidden rounded-2xl">
             <div className="flex flex-col gap-3 border-b border-white/70 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
@@ -736,164 +758,6 @@ export function DashboardView({
                   <ChevronRight className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
-            </div>
-          </div>
-
-          {/* Revenue Trends Chart Card */}
-          <div className="glass-card rounded-2xl p-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h2 className="text-base font-bold tracking-tight text-zinc-900">
-                  {chartMode === 'monthly'
-                    ? t(lang, 'လစဉ်ရောင်းအား အလားအလာ (၆ လ)', 'Monthly Revenue Trends (6M)')
-                    : t(lang, '၇ ရက်အရောင်း အခြေအနေ', '7-Day Sales Trend')}
-                </h2>
-                <p className="mt-1 text-xs text-zinc-500 tabular-nums">
-                  {t(lang, '၆ လ အရောင်း', '6M Sales')}:{' '}
-                  <span className="font-mono font-semibold text-zinc-900">
-                    {formatMMK(sixMonthTotal)}
-                  </span>
-                  <span className="mx-1.5" aria-hidden="true">·</span>
-                  {t(lang, 'ခန့်မှန်းအမြတ်', 'Est. Profit')}:{' '}
-                  <span className="font-mono font-semibold text-emerald-700">
-                    {formatMMK(sixMonthProfit)}
-                  </span>
-                </p>
-              </div>
-
-              <div className="flex items-center gap-1 rounded-xl border border-white/75 bg-white/45 p-1 backdrop-blur-md">
-                <button
-                  type="button"
-                  onClick={() => setChartMode('monthly')}
-                  className={`min-h-[30px] rounded-lg px-3 py-1 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
-                    chartMode === 'monthly'
-                      ? 'bg-white/92 text-zinc-900 shadow-[0_4px_12px_-6px_rgba(15,23,42,0.16)]'
-                      : 'text-zinc-500 hover:text-zinc-900'
-                  }`}
-                >
-                  {t(lang, 'လစဉ် (၆ လ)', 'Monthly')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setChartMode('daily')}
-                  className={`min-h-[30px] rounded-lg px-3 py-1 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
-                    chartMode === 'daily'
-                      ? 'bg-white/92 text-zinc-900 shadow-[0_4px_12px_-6px_rgba(15,23,42,0.16)]'
-                      : 'text-zinc-500 hover:text-zinc-900'
-                  }`}
-                >
-                  {t(lang, '၇ ရက်', '7 Days')}
-                </button>
-              </div>
-            </div>
-
-            <div className="mt-3 flex flex-wrap items-center gap-4 text-[11px] text-zinc-600">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="inline-block h-2 w-3 rounded-xs bg-orange-500" aria-hidden="true" />
-                {t(lang, 'အရောင်းရငွေ (MMK)', 'Sales (MMK)')}
-              </span>
-              {chartMode === 'monthly' && (
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="inline-block h-0.5 w-3 bg-emerald-600" aria-hidden="true" />
-                  {t(lang, 'ခန့်မှန်းအမြတ်', 'Est. Profit')}
-                </span>
-              )}
-            </div>
-
-            <div className="mt-4 h-[250px] w-full min-w-0">
-              <ResponsiveContainer width="100%" height="100%">
-                {chartMode === 'monthly' ? (
-                  <AreaChart
-                    data={metrics.monthlyData}
-                    margin={{ top: 8, right: 12, left: 0, bottom: 0 }}
-                  >
-                    <defs>
-                      <linearGradient id="winnRevenueOrangeFill" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#F97316" stopOpacity={0.28} />
-                        <stop offset="95%" stopColor="#F97316" stopOpacity={0.01} />
-                      </linearGradient>
-                      <linearGradient id="winnProfitEmeraldFill" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#059669" stopOpacity={0.14} />
-                        <stop offset="95%" stopColor="#059669" stopOpacity={0} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E4E4E7" />
-                    <XAxis
-                      dataKey="label"
-                      axisLine={false}
-                      tickLine={false}
-                      tick={{ fill: '#71717A', fontSize: 11, fontFamily: 'JetBrains Mono, monospace' }}
-                      dy={8}
-                    />
-                    <YAxis
-                      axisLine={false}
-                      tickLine={false}
-                      tickFormatter={(v: number) => formatMMKCompact(v)}
-                      tick={{ fill: '#71717A', fontSize: 11, fontFamily: 'JetBrains Mono, monospace' }}
-                      width={48}
-                    />
-                    <Tooltip
-                      content={<RevenueTooltip lang={lang} />}
-                      cursor={{ stroke: '#FDBA74', strokeDasharray: '4 4' }}
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="revenue"
-                      stroke="#F97316"
-                      strokeWidth={2.5}
-                      fillOpacity={1}
-                      fill="url(#winnRevenueOrangeFill)"
-                      activeDot={{ r: 5, fill: '#EA580C', stroke: '#FFFFFF', strokeWidth: 2 }}
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="profit"
-                      stroke="#059669"
-                      strokeWidth={1.75}
-                      fillOpacity={1}
-                      fill="url(#winnProfitEmeraldFill)"
-                      activeDot={{ r: 4, fill: '#059669', stroke: '#FFFFFF', strokeWidth: 2 }}
-                    />
-                  </AreaChart>
-                ) : (
-                  <BarChart
-                    data={metrics.dailyData}
-                    margin={{ top: 8, right: 12, left: 0, bottom: 0 }}
-                  >
-                    <defs>
-                      <linearGradient id="winnDailyBar" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#FF7A1A" />
-                        <stop offset="100%" stopColor="#EA580C" />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E4E4E7" />
-                    <XAxis
-                      dataKey="label"
-                      axisLine={false}
-                      tickLine={false}
-                      tick={{ fill: '#71717A', fontSize: 11, fontFamily: 'JetBrains Mono, monospace' }}
-                      dy={8}
-                    />
-                    <YAxis
-                      axisLine={false}
-                      tickLine={false}
-                      tickFormatter={(v: number) => formatMMKCompact(v)}
-                      tick={{ fill: '#71717A', fontSize: 11, fontFamily: 'JetBrains Mono, monospace' }}
-                      width={48}
-                    />
-                    <Tooltip
-                      content={<RevenueTooltip lang={lang} />}
-                      cursor={{ fill: 'rgba(249,115,22,0.08)' }}
-                    />
-                    <Bar
-                      dataKey="revenue"
-                      fill="url(#winnDailyBar)"
-                      radius={[8, 8, 0, 0]}
-                      maxBarSize={42}
-                    />
-                  </BarChart>
-                )}
-              </ResponsiveContainer>
             </div>
           </div>
         </div>

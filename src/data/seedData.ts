@@ -940,3 +940,40 @@ export function createSeedDatabase(): ShopDatabase {
     lastRepairSeq: 0,
   };
 }
+
+export function createSampleShopDatabase(owner?: {
+  userId: string;
+  username?: string;
+  displayName?: string;
+}): ShopDatabase {
+  const products = seedProducts.map((p, idx) => ({
+    ...p,
+    branch: p.branch ?? (idx % 4 === 1 ? 'branch1' : idx % 4 === 2 ? 'branch2' : 'both'),
+  }));
+  const sales = seedSales.map((s, idx) => ({
+    ...s,
+    branch: s.branch ?? (idx % 3 === 1 ? 'branch2' : 'branch1'),
+    soldByUserId: owner?.userId || 'owner',
+    soldByUsername: owner?.username,
+    soldByName: owner?.displayName,
+  }));
+  const repairs = seedRepairs.map((r, idx) => ({
+    ...r,
+    branch: r.branch ?? (idx === 1 ? 'branch2' : 'branch1'),
+  }));
+  const customers = seedCustomers.map((c) => ({ ...c }));
+
+  return {
+    version: 4,
+    products,
+    sales,
+    repairs,
+    customers,
+    expenses: [],
+    priceHistory: [],
+    settings: { ...seedSettings },
+    lastInvoiceSeq: 107,
+    lastRepairSeq: 43,
+  };
+}
+

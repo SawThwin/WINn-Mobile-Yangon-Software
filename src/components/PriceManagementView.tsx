@@ -32,6 +32,16 @@ import type {
   ProductImageKey,
   WarrantyMonths,
 } from '../types/shop';
+import {
+  CATALOG_COLOR_OPTIONS,
+  CATALOG_RAM_OPTIONS,
+  CATALOG_STORAGE_OPTIONS,
+  buildSkuSuggestion,
+  getCatalogBrands,
+  getCatalogModelsGrouped,
+  mergeUniqueOptions,
+  suggestImageKeyForBrand,
+} from '../data/productCatalog';
 import { ProductImage } from './ProductImage';
 
 export interface ProductPriceUpdate {
@@ -122,6 +132,44 @@ export function PriceManagementView({
     createEmptyProductForm(defaultLowStock),
   );
   const [newFormError, setNewFormError] = useState('');
+
+  const brandOptions = useMemo(() => getCatalogBrands(products), [products]);
+  const modelGroups = useMemo(
+    () => getCatalogModelsGrouped(products),
+    [products],
+  );
+  const modelNameOptions = useMemo(
+    () => modelGroups.flatMap((g) => g.items.map((m) => m.name)),
+    [modelGroups],
+  );
+  const colorOptions = useMemo(
+    () => mergeUniqueOptions(products.map((p) => p.color), CATALOG_COLOR_OPTIONS),
+    [products],
+  );
+  const storageOptions = useMemo(
+    () => mergeUniqueOptions(products.map((p) => p.storage), CATALOG_STORAGE_OPTIONS),
+    [products],
+  );
+
+  const handleQuickPickPreset = (encoded: string) => {
+    if (!encoded) return;
+    const [pickedBrand, pickedName] = encoded.split('|||');
+    const matched = modelGroups
+      .flatMap((g) => g.items)
+      .find((m) => m.brand === pickedBrand && m.name === pickedName);
+    if (!matched) return;
+    const nextStorage = matched.defaultStorage ?? newForm.storage;
+    setNewForm((prev) => ({
+      ...prev,
+      brand: matched.brand,
+      name: matched.name,
+      category: matched.category,
+      ram: matched.category === 'accessory' ? '' : (matched.defaultRam ?? prev.ram),
+      storage: nextStorage,
+      imageKey: matched.imageKey || suggestImageKeyForBrand(matched.brand, matched.category),
+      sku: !prev.sku.trim() ? buildSkuSuggestion(matched.brand, matched.name, nextStorage) : prev.sku,
+    }));
+  };
 
   // Filters for Update Prices tab
   const [search, setSearch] = useState('');
@@ -1120,6 +1168,38 @@ export function PriceManagementView({
             </div>
 
             <div className="max-h-[75vh] space-y-3.5 overflow-y-auto p-5 text-xs">
+              <label className="flex flex-col gap-1.5 rounded-xl border border-orange-200/80 bg-orange-50/60 p-3">
+                <span className="font-semibold text-orange-800">
+                  {t(lang, 'ကုန်ပစ္စည်းအမည် အမြန်ရွေးရန် (Quick Select)', 'Quick Select Product Name')}
+                </span>
+                <select
+                  value=""
+                  onChange={(e) => handleQuickPickPreset(e.target.value)}
+                  className="min-h-[38px] w-full rounded-lg border border-orange-200 bg-white px-2.5 text-xs text-slate-900 focus:border-orange-500 focus:outline-none"
+                >
+                  <option value="">
+                    {t(
+                      lang,
+                      '-- အမည်ရွေးလိုက်ရုံဖြင့် Brand/Model အလိုအလျောက်ဖြည့်မည် --',
+                      '-- Pick a model to auto-fill Brand & Name --',
+                    )}
+                  </option>
+                  {modelGroups.map((group) => (
+                    <optgroup key={group.brand} label={group.brand}>
+                      {group.items.map((item) => (
+                        <option
+                          key={`${item.brand}-${item.name}`}
+                          value={`${item.brand}|||${item.name}`}
+                        >
+                          {item.name}
+                          {item.defaultStorage ? ` (${item.defaultStorage})` : ''}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+              </label>
+
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="flex flex-col gap-1.5">
                   <span className="font-medium text-slate-700">SKU *</span>
@@ -1135,11 +1215,26 @@ export function PriceManagementView({
                   <span className="font-medium text-slate-700">Brand *</span>
                   <input
                     type="text"
+                    list="pm-brand-options"
                     value={newForm.brand}
-                    onChange={(e) => setNewForm({ ...newForm, brand: e.target.value })}
+                    onChange={(e) => {
+                      const nextBrand = e.target.value;
+                      setNewForm((prev) => ({
+                        ...prev,
+                        brand: nextBrand,
+                        imageKey: nextBrand.trim()
+                          ? suggestImageKeyForBrand(nextBrand, prev.category)
+                          : prev.imageKey,
+                      }));
+                    }}
                     placeholder="Apple, Samsung, Xiaomi..."
                     className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 focus:border-orange-500 focus:outline-none"
                   />
+                  <datalist id="pm-brand-options">
+                    {brandOptions.map((b) => (
+                      <option key={b} value={b} />
+                    ))}
+                  </datalist>
                 </label>
               </div>
 
@@ -1149,11 +1244,17 @@ export function PriceManagementView({
                 </span>
                 <input
                   type="text"
+                  list="pm-model-options"
                   value={newForm.name}
                   onChange={(e) => setNewForm({ ...newForm, name: e.target.value })}
-                  placeholder="iPhone 16 Pro Max"
+                  placeholder={t(lang, 'ရွေးပါ (သို့) ကိုယ်တိုင်ရိုက်ပါ...', 'Select or type model name...')}
                   className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 focus:border-orange-500 focus:outline-none"
                 />
+                <datalist id="pm-model-options">
+                  {modelNameOptions.map((n) => (
+                    <option key={n} value={n} />
+                  ))}
+                </datalist>
               </label>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1168,7 +1269,7 @@ export function PriceManagementView({
                       setNewForm({
                         ...newForm,
                         category: cat,
-                        imageKey: cat === 'accessory' ? 'accessory' : newForm.imageKey === 'accessory' ? 'iphone' : newForm.imageKey,
+                        imageKey: suggestImageKeyForBrand(newForm.brand, cat),
                       });
                     }}
                     className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-2.5 focus:border-orange-500 focus:outline-none"
@@ -1184,11 +1285,17 @@ export function PriceManagementView({
                   </span>
                   <input
                     type="text"
+                    list="pm-color-options"
                     value={newForm.color}
                     onChange={(e) => setNewForm({ ...newForm, color: e.target.value })}
                     placeholder="Titanium Black"
                     className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 focus:border-orange-500 focus:outline-none"
                   />
+                  <datalist id="pm-color-options">
+                    {colorOptions.map((c) => (
+                      <option key={c} value={c} />
+                    ))}
+                  </datalist>
                 </label>
               </div>
 
@@ -1199,11 +1306,17 @@ export function PriceManagementView({
                   </span>
                   <input
                     type="text"
+                    list="pm-storage-options"
                     value={newForm.storage}
                     onChange={(e) => setNewForm({ ...newForm, storage: e.target.value })}
                     placeholder={t(lang, 'ဥပမာ 65W GaN / USB-C / ANC', 'e.g. 65W GaN / USB-C / ANC')}
                     className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 font-mono focus:border-orange-500 focus:outline-none"
                   />
+                  <datalist id="pm-storage-options">
+                    {storageOptions.map((s) => (
+                      <option key={s} value={s} />
+                    ))}
+                  </datalist>
                 </label>
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1211,21 +1324,33 @@ export function PriceManagementView({
                     <span className="font-medium text-slate-700">RAM</span>
                     <input
                       type="text"
+                      list="pm-ram-options"
                       value={newForm.ram}
                       onChange={(e) => setNewForm({ ...newForm, ram: e.target.value })}
                       placeholder="8GB"
                       className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 font-mono focus:border-orange-500 focus:outline-none"
                     />
+                    <datalist id="pm-ram-options">
+                      {CATALOG_RAM_OPTIONS.map((r) => (
+                        <option key={r} value={r} />
+                      ))}
+                    </datalist>
                   </label>
                   <label className="flex flex-col gap-1.5">
                     <span className="font-medium text-slate-700">Storage / ROM</span>
                     <input
                       type="text"
+                      list="pm-storage-options"
                       value={newForm.storage}
                       onChange={(e) => setNewForm({ ...newForm, storage: e.target.value })}
                       placeholder="256GB"
                       className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-3 font-mono focus:border-orange-500 focus:outline-none"
                     />
+                    <datalist id="pm-storage-options">
+                      {storageOptions.map((s) => (
+                        <option key={s} value={s} />
+                      ))}
+                    </datalist>
                   </label>
                   <label className="flex flex-col gap-1.5">
                     <span className="font-medium text-slate-700">IMEI 1</span>

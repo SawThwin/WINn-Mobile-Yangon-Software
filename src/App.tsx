@@ -1,12 +1,17 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   Bell,
   CalendarDays,
   ChevronRight,
+  CloudUpload,
+  Database,
   LayoutDashboard,
+  Loader2,
   LogOut,
   Menu,
   Package,
+  Plus,
   ReceiptText,
   Search,
   Settings,
@@ -14,6 +19,7 @@ import {
   ShoppingCart,
   Store,
   Tag,
+  Truck,
   Users,
   Wallet,
   Wrench,
@@ -21,9 +27,11 @@ import {
 } from 'lucide-react';
 import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
-import { createSeedDatabase } from './data/seedData';
+import { createSampleShopDatabase, createSeedDatabase } from './data/seedData';
 import { clearPersistedSession, hasOwnerAccess, isProductVisibleToBranch } from './lib/auth';
+import { STORAGE_KEY, isValidDatabase } from './lib/storage';
 import {
+  BOOTSTRAP_OWNER_EMAIL,
   OperationType,
   auth,
   firestoreDb,
@@ -37,22 +45,30 @@ import {
   allocateSequenceCloud,
   applyBulkPriceUpdatesCloud,
   completeSaleCloud,
+  createStockTransferCloud,
   deleteCustomerCloud,
   deleteExpenseCloud,
   deleteMemberCloud,
   deleteProductCloud,
   deleteRepairCloud,
+  deleteSalesCloud,
   deleteStaffInviteCloud,
+  deleteStockInCloud,
+  deleteStockTransferCloud,
+  deleteSupplierCloud,
   importDatabaseToCloud,
   memberToSession,
+  recordCreditPaymentCloud,
+  recordStockInCloud,
   resolveOrClaimMember,
   saveCustomerCloud,
   saveRepairCloud,
   saveSettingsCloud,
+  saveSupplierCloud,
   toggleMemberActiveCloud,
   toggleStaffInviteCloud,
   updateExpenseCloud,
-  updateMemberDisplayNameCloud,
+  updateMemberAccessCloud,
   updateProductWithSkuSyncCloud,
   updateSaleCloud,
   upsertStaffInviteCloud,
@@ -71,6 +87,7 @@ import { NAV_LABELS, t } from './lib/i18n';
 import type {
   AuthSession,
   CartItem,
+  CreditPaymentRecord,
   Customer,
   Language,
   PaymentEntry,
@@ -78,10 +95,14 @@ import type {
   Product,
   RepairTicket,
   SaleInvoice,
+  SalePaymentStatus,
   ShopBranch,
   ShopDatabase,
   ShopExpense,
   ShopSettings,
+  StockInRecord,
+  StockTransfer,
+  Supplier,
   ViewKey,
 } from './types/shop';
 import { CustomersView } from './components/CustomersView';
@@ -95,6 +116,8 @@ import { ReceiptModal, type ReceiptPayload } from './components/ReceiptModal';
 import { RepairsView } from './components/RepairsView';
 import { SalesView } from './components/SalesView';
 import { SettingsView } from './components/SettingsView';
+import { SuppliersView } from './components/SuppliersView';
+import { TransfersView } from './components/TransfersView';
 
 const MAIN_NAV_ITEMS: Array<{ key: ViewKey; icon: typeof LayoutDashboard }> = [
   { key: 'dashboard', icon: LayoutDashboard },
@@ -106,6 +129,8 @@ const MAIN_NAV_ITEMS: Array<{ key: ViewKey; icon: typeof LayoutDashboard }> = [
 ];
 
 const SYSTEM_NAV_ITEMS: Array<{ key: ViewKey; icon: typeof LayoutDashboard }> = [
+  { key: 'transfers', icon: ArrowLeftRight },
+  { key: 'suppliers', icon: Truck },
   { key: 'prices', icon: Tag },
   { key: 'customers', icon: Users },
   { key: 'settings', icon: Settings },
@@ -130,6 +155,9 @@ export default function App() {
       customers: [],
       expenses: [],
       priceHistory: [],
+      stockTransfers: [],
+      suppliers: [],
+      stockIns: [],
       users: [],
     };
   });
@@ -147,6 +175,39 @@ export default function App() {
   const [globalSearch, setGlobalSearch] = useState('');
   const [nowIso, setNowIso] = useState(() => new Date().toISOString());
   const [inventoryIntent, setInventoryIntent] = useState<InventoryNavIntent | null>(null);
+  const [productsLoaded, setProductsLoaded] = useState(false);
+  const [cloudSeeding, setCloudSeeding] = useState(false);
+  const pendingDenialRef = useRef(false);
+
+  const resetShopDataState = () => {
+    const empty = createSeedDatabase();
+    setDb({
+      ...empty,
+      products: [],
+      sales: [],
+      repairs: [],
+      customers: [],
+      expenses: [],
+      priceHistory: [],
+      stockTransfers: [],
+      suppliers: [],
+      stockIns: [],
+      users: [],
+    });
+  };
+
+  const legacyBackup = useMemo<ShopDatabase | null>(() => {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as unknown;
+      if (!isValidDatabase(parsed)) return null;
+      if (parsed.products.length === 0 && parsed.sales.length === 0) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }, []);
 
   const isOwner = hasOwnerAccess(session);
   const lockedBranch = isOwner ? undefined : session?.branch;
@@ -157,24 +218,45 @@ export default function App() {
       void (async () => {
         if (!firebaseUser) {
           setSession(null);
-          setPendingEmail(null);
-          setPendingReason(null);
+          if (!pendingDenialRef.current) {
+            setPendingEmail(null);
+            setPendingReason(null);
+          }
           setCloudMembers([]);
           setStaffInvites([]);
+          setProductsLoaded(false);
+          resetShopDataState();
           setAuthReady(true);
+          return;
+        }
+        if (!firebaseUser.emailVerified || !firebaseUser.email) {
+          pendingDenialRef.current = true;
+          setSession(null);
+          setPendingEmail(firebaseUser.email || 'Unverified account');
+          setPendingReason('uninvited');
+          resetShopDataState();
+          setAuthReady(true);
+          await signOut(auth).catch(() => {});
           return;
         }
         try {
           const member = await resolveOrClaimMember(firebaseUser);
           if (!member) {
+            pendingDenialRef.current = true;
             setSession(null);
             setPendingEmail(firebaseUser.email || 'Unknown email');
             setPendingReason('uninvited');
+            resetShopDataState();
+            await signOut(auth).catch(() => {});
           } else if (!member.active) {
+            pendingDenialRef.current = true;
             setSession(null);
             setPendingEmail(member.email);
             setPendingReason('locked');
+            resetShopDataState();
+            await signOut(auth).catch(() => {});
           } else {
+            pendingDenialRef.current = false;
             clearPersistedSession();
             const nextSess = memberToSession(member);
             setSession(nextSess);
@@ -191,9 +273,12 @@ export default function App() {
           }
         } catch (err) {
           console.error('Auth resolution failed:', err);
+          pendingDenialRef.current = true;
           setSession(null);
           setPendingEmail(firebaseUser.email || null);
           setPendingReason('uninvited');
+          resetShopDataState();
+          await signOut(auth).catch(() => {});
         } finally {
           setAuthReady(true);
         }
@@ -220,6 +305,67 @@ export default function App() {
     const ownerMode = sessionRole === 'owner';
     const branch: ShopBranch = sessionBranch === 'branch2' ? 'branch2' : 'branch1';
     const unsubs: Array<() => void> = [];
+
+    // Live self-membership listener: immediately kick out locked or removed accounts on any open device
+    unsubs.push(
+      onSnapshot(
+        doc(firestoreDb, 'members', sessionUid),
+        (snap) => {
+          const currentEmail = (auth.currentUser?.email || '').trim().toLowerCase();
+          const isPrimary = currentEmail === BOOTSTRAP_OWNER_EMAIL.toLowerCase();
+          if (!snap.exists()) {
+            if (!isPrimary) {
+              pendingDenialRef.current = true;
+              setSession(null);
+              setPendingEmail(currentEmail || 'Account removed');
+              setPendingReason('uninvited');
+              resetShopDataState();
+              void signOut(auth).catch(() => {});
+            }
+            return;
+          }
+          const latest = snap.data() as CloudMember;
+          if (!latest.active && !isPrimary) {
+            pendingDenialRef.current = true;
+            setSession(null);
+            setPendingEmail(latest.email || currentEmail || 'Account locked');
+            setPendingReason('locked');
+            resetShopDataState();
+            void signOut(auth).catch(() => {});
+            return;
+          }
+          const updatedBranch =
+            latest.role === 'staff' ? (latest.branch === 'branch2' ? 'branch2' : 'branch1') : undefined;
+          setSession((prev) => {
+            if (!prev || prev.userId !== latest.uid) return prev;
+            if (
+              prev.role === latest.role &&
+              prev.branch === updatedBranch &&
+              prev.displayName === latest.displayName
+            ) {
+              return prev;
+            }
+            return memberToSession(latest);
+          });
+        },
+        (error) => {
+          const code =
+            error && typeof error === 'object' && 'code' in error
+              ? String((error as { code: unknown }).code)
+              : '';
+          if (code === 'permission-denied') {
+            pendingDenialRef.current = true;
+            setSession(null);
+            setPendingEmail(auth.currentUser?.email || null);
+            setPendingReason('locked');
+            resetShopDataState();
+            void signOut(auth).catch(() => {});
+            return;
+          }
+          handleFirestoreError(error, OperationType.GET, `members/${sessionUid}`);
+        },
+      ),
+    );
 
     // Shop Settings
     unsubs.push(
@@ -288,6 +434,7 @@ export default function App() {
             .map((d) => d.data() as Product)
             .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
           setDb((prev) => ({ ...prev, products: items }));
+          setProductsLoaded(true);
         },
         (error) => {
           handleFirestoreError(error, OperationType.LIST, 'products');
@@ -389,6 +536,48 @@ export default function App() {
       );
       unsubs.push(
         onSnapshot(
+          query(collection(firestoreDb, 'stockTransfers'), limit(300)),
+          (snap) => {
+            const items = snap.docs
+              .map((d) => d.data() as StockTransfer)
+              .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+            setDb((prev) => ({ ...prev, stockTransfers: items }));
+          },
+          (error) => {
+            handleFirestoreError(error, OperationType.LIST, 'stockTransfers');
+          },
+        ),
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(firestoreDb, 'suppliers'), limit(200)),
+          (snap) => {
+            const items = snap.docs
+              .map((d) => d.data() as Supplier)
+              .sort((a, b) => a.name.localeCompare(b.name));
+            setDb((prev) => ({ ...prev, suppliers: items }));
+          },
+          (error) => {
+            handleFirestoreError(error, OperationType.LIST, 'suppliers');
+          },
+        ),
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(firestoreDb, 'stockIns'), limit(500)),
+          (snap) => {
+            const items = snap.docs
+              .map((d) => d.data() as StockInRecord)
+              .sort((a, b) => (b.purchasedDate || '').localeCompare(a.purchasedDate || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
+            setDb((prev) => ({ ...prev, stockIns: items }));
+          },
+          (error) => {
+            handleFirestoreError(error, OperationType.LIST, 'stockIns');
+          },
+        ),
+      );
+      unsubs.push(
+        onSnapshot(
           query(collection(firestoreDb, 'members'), limit(100)),
           (snap) => {
             setCloudMembers(snap.docs.map((d) => d.data() as CloudMember));
@@ -479,6 +668,9 @@ export default function App() {
 
   // --- Auth & Team Access handlers (Firebase Google Auth + Firestore RBAC) ---
   const handleGoogleSignIn = async (): Promise<string | null> => {
+    pendingDenialRef.current = false;
+    setPendingEmail(null);
+    setPendingReason(null);
     try {
       await signInWithPopup(auth, googleProvider);
       return null;
@@ -491,19 +683,22 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    pendingDenialRef.current = false;
     clearPersistedSession();
     setSession(null);
     setPendingEmail(null);
     setPendingReason(null);
     setReceipt(null);
     setMobileMenuOpen(false);
+    resetShopDataState();
     void signOut(auth);
   };
 
   const handleInviteStaff = async (payload: {
     email: string;
     displayName: string;
-    branch: ShopBranch;
+    role: 'owner' | 'staff';
+    branch: ShopBranch | 'all';
   }): Promise<string | null> => {
     if (!isOwner || !session) return 'Owner access required.';
     try {
@@ -511,7 +706,7 @@ export default function App() {
       return null;
     } catch (err) {
       handleCloudError(err);
-      return t(lang, 'ဝန်ထမ်းဖိတ်ခေါ်မှု မအောင်မြင်ပါ။', 'Failed to authorize staff email.');
+      return t(lang, 'အီးမေးလ် ဝင်ရောက်ခွင့်ပေးမှု မအောင်မြင်ပါ။', 'Failed to authorize email.');
     }
   };
 
@@ -532,27 +727,33 @@ export default function App() {
     void toggleMemberActiveCloud(member).catch(handleCloudError);
   };
 
-  const handleUpdateMemberName = async (
+  const handleUpdateMemberAccess = async (
     memberId: string,
-    displayName: string,
+    payload: {
+      displayName: string;
+      role: 'owner' | 'staff';
+      branch: ShopBranch | 'all';
+    },
   ): Promise<string | null> => {
     if (!isOwner) return 'Owner access required.';
+    const target = cloudMembers.find((m) => m.uid === memberId);
     try {
-      await updateMemberDisplayNameCloud(memberId, displayName);
+      await updateMemberAccessCloud(memberId, payload, target?.email, target?.inviteId);
       if (session && session.userId === memberId) {
-        setSession({ ...session, displayName });
+        setSession({ ...session, displayName: payload.displayName });
       }
       return null;
     } catch (err) {
       handleCloudError(err);
-      return t(lang, 'အမည်ပြင်ဆင်၍ မရပါ။', 'Failed to update display name.');
+      return t(lang, 'အကောင့်ပြင်ဆင်၍ မရပါ။', 'Failed to update account.');
     }
   };
 
   const handleDeleteMember = (memberId: string) => {
     if (!isOwner) return;
-    void deleteMemberCloud(memberId)
-      .then(() => showToast(t(lang, 'ဝန်ထမ်းအကောင့် ဖယ်ရှားပြီးပါပြီ။', 'Staff account removed.')))
+    const target = cloudMembers.find((m) => m.uid === memberId);
+    void deleteMemberCloud(memberId, target?.email, target?.inviteId)
+      .then(() => showToast(t(lang, 'အကောင့် ဖယ်ရှားပြီးပါပြီ။', 'Account removed.')))
       .catch(handleCloudError);
   };
 
@@ -665,6 +866,8 @@ export default function App() {
     payAmount?: number;
     amountReceived: number;
     changeAmount?: number;
+    balanceDue?: number;
+    dueDate?: string;
     note: string;
   }) => {
     if (!session) return;
@@ -693,16 +896,48 @@ export default function App() {
           'invoice',
           db.sales.map((s) => s.invoiceNo),
         );
+        const nowIsoStr = new Date().toISOString();
         const subtotal = allowedItems.reduce((sum, i) => sum + i.unitPrice * i.qty, 0);
         const costTotal = allowedItems.reduce((sum, i) => sum + i.costPrice * i.qty, 0);
         const safeDiscount = Math.min(subtotal, Math.max(0, payload.discount));
         const total = Math.max(0, subtotal - safeDiscount);
-        const amountReceived = Math.max(payload.amountReceived, total);
+        const isCreditSale = Boolean(payload.balanceDue && payload.balanceDue > 0);
+        const amountReceived = isCreditSale
+          ? Math.min(total, Math.max(0, Math.round(payload.amountReceived)))
+          : Math.max(payload.amountReceived, total);
+        const balanceDue = isCreditSale ? Math.max(0, total - amountReceived) : 0;
+        const paymentStatus: SalePaymentStatus =
+          balanceDue === 0 ? 'paid' : amountReceived > 0 ? 'partial' : 'unpaid';
+        const initialHistory: CreditPaymentRecord[] | undefined =
+          isCreditSale && amountReceived > 0
+            ? (payload.payments && payload.payments.length > 0
+                ? payload.payments.map((p) => ({
+                    id: generateId('PAY'),
+                    amount: p.amount,
+                    method: p.method,
+                    paidAt: nowIsoStr,
+                    note: 'Initial deposit',
+                    recordedByName: session.displayName,
+                  }))
+                : [
+                    {
+                      id: generateId('PAY'),
+                      amount: amountReceived,
+                      method: payload.paymentMethod,
+                      paidAt: nowIsoStr,
+                      note: 'Initial deposit',
+                      recordedByName: session.displayName,
+                    },
+                  ])
+            : isCreditSale
+              ? []
+              : undefined;
+
         const invoice: SaleInvoice = {
           id: generateId('INV'),
           invoiceNo,
           branch: effectiveBranch,
-          createdAt: new Date().toISOString(),
+          createdAt: nowIsoStr,
           customerId: payload.customerId,
           customerName: payload.customerName,
           customerPhone: payload.customerPhone,
@@ -716,7 +951,11 @@ export default function App() {
           cashAmount: payload.cashAmount,
           payAmount: payload.payAmount,
           amountReceived,
-          changeAmount: Math.max(0, amountReceived - total),
+          changeAmount: isCreditSale ? 0 : Math.max(0, amountReceived - total),
+          balanceDue: balanceDue > 0 ? balanceDue : undefined,
+          dueDate: balanceDue > 0 ? payload.dueDate : undefined,
+          paymentStatus,
+          paymentHistory: initialHistory,
           note: payload.note,
           status: 'completed',
           soldByUserId: session.userId,
@@ -753,6 +992,131 @@ export default function App() {
           t(lang, `ဘောင်ချာ ${updated.invoiceNo} ပြင်ဆင်ပြီးပါပြီ။`, `Invoice ${updated.invoiceNo} updated.`),
         ),
       )
+      .catch(handleCloudError);
+  };
+
+  const handleDeleteInvoices = (invoiceIds: string[], restoreStock: boolean) => {
+    if (!isOwner || invoiceIds.length === 0) return;
+    void deleteSalesCloud(invoiceIds, db.sales, db.products, restoreStock)
+      .then((count) => {
+        if (count > 0) {
+          showToast(
+            t(
+              lang,
+              `ဘောင်ချာ ${count} စောင်ကို ဖျက်ပြီးပါပြီ။`,
+              `Deleted ${count} invoice(s) from Firebase.`,
+            ),
+          );
+        }
+      })
+      .catch(handleCloudError);
+  };
+
+  const handleCollectCreditPayment = (
+    invoice: SaleInvoice,
+    amount: number,
+    method: PaymentMethod,
+    note: string,
+  ) => {
+    if (!isOwner || !session) return;
+    void recordCreditPaymentCloud(invoice, amount, method, note, session)
+      .then((updated) => {
+        showToast(
+          (updated.balanceDue ?? 0) === 0
+            ? t(
+                lang,
+                `ဘောင်ချာ ${updated.invoiceNo} အကြွေးအပြည့် ရှင်းပြီးပါပြီ။`,
+                `Invoice ${updated.invoiceNo} is now fully paid.`,
+              )
+            : t(
+                lang,
+                `ဘောင်ချာ ${updated.invoiceNo} ငွေလက်ခံမှု သိမ်းဆည်းပြီးပါပြီ။`,
+                `Payment recorded for ${updated.invoiceNo}.`,
+              ),
+        );
+      })
+      .catch(handleCloudError);
+  };
+
+  // --- Branch Stock Transfers (Owner only) ---
+  const handleCreateStockTransfer = async (payload: {
+    sourceProduct: Product;
+    fromBranch: ShopBranch;
+    toBranch: ShopBranch;
+    qty: number;
+    note?: string;
+  }): Promise<string | null> => {
+    if (!isOwner || !session) return 'Owner access required.';
+    try {
+      await createStockTransferCloud(payload, db.products, session);
+      showToast(
+        t(
+          lang,
+          `${payload.sourceProduct.name} (${payload.qty} ခု) လွှဲပြောင်းမှတ်တမ်း သိမ်းပြီးပါပြီ။`,
+          `Transferred ${payload.qty} × ${payload.sourceProduct.name}.`,
+        ),
+      );
+      return null;
+    } catch (err) {
+      handleCloudError(err);
+      return t(lang, 'ပစ္စည်းလွှဲပြောင်းမှု မအောင်မြင်ပါ။', 'Failed to record stock transfer.');
+    }
+  };
+
+  const handleDeleteStockTransfer = (transferId: string) => {
+    if (!isOwner) return;
+    void deleteStockTransferCloud(transferId)
+      .then(() => showToast(t(lang, 'လွှဲပြောင်းမှတ်တမ်း ဖျက်ပြီးပါပြီ။', 'Transfer log removed.')))
+      .catch(handleCloudError);
+  };
+
+  // --- Suppliers & Stock-In (Owner only) ---
+  const handleSaveSupplier = (supplier: Supplier) => {
+    if (!isOwner) return;
+    void saveSupplierCloud(supplier)
+      .then(() => showToast(t(lang, 'Supplier အချက်အလက် သိမ်းဆည်းပြီးပါပြီ။', 'Supplier saved.')))
+      .catch(handleCloudError);
+  };
+
+  const handleDeleteSupplier = (supplierId: string) => {
+    if (!isOwner) return;
+    void deleteSupplierCloud(supplierId)
+      .then(() => showToast(t(lang, 'Supplier ဖျက်ပြီးပါပြီ။', 'Supplier removed.')))
+      .catch(handleCloudError);
+  };
+
+  const handleRecordStockIn = async (payload: {
+    supplierId?: string | null;
+    supplierName: string;
+    product: Product;
+    qty: number;
+    unitCost: number;
+    purchasedDate: string;
+    note?: string;
+    updateCostPrice: boolean;
+    syncCostBySku: boolean;
+  }): Promise<string | null> => {
+    if (!isOwner || !session) return 'Owner access required.';
+    try {
+      await recordStockInCloud(payload, db.products, session);
+      showToast(
+        t(
+          lang,
+          `${payload.product.name} (+${payload.qty}) ပစ္စည်းအဝင် သိမ်းဆည်းပြီးပါပြီ။`,
+          `Recorded stock-in for ${payload.product.name} (+${payload.qty}).`,
+        ),
+      );
+      return null;
+    } catch (err) {
+      handleCloudError(err);
+      return t(lang, 'ပစ္စည်းအဝင် မှတ်တမ်းတင်၍ မရပါ။', 'Failed to record stock-in.');
+    }
+  };
+
+  const handleDeleteStockIn = (stockInId: string) => {
+    if (!isOwner) return;
+    void deleteStockInCloud(stockInId)
+      .then(() => showToast(t(lang, 'ပစ္စည်းအဝင်မှတ်တမ်း ဖျက်ပြီးပါပြီ။', 'Stock-in entry removed.')))
       .catch(handleCloudError);
   };
 
@@ -861,12 +1225,47 @@ export default function App() {
       .catch(handleCloudError);
   };
 
+  const handleLoadSampleData = () => {
+    if (!isOwner || !session || cloudSeeding) return;
+    setCloudSeeding(true);
+    const sample = createSampleShopDatabase({
+      userId: session.userId,
+      username: session.username,
+      displayName: session.displayName,
+    });
+    void importDatabaseToCloud(sample)
+      .then(() =>
+        showToast(
+          t(
+            lang,
+            'နမူနာဒေတာများ Firebase Cloud သို့ ထည့်သွင်းပြီးပါပြီ။',
+            'Sample shop data saved to Firebase Cloud.',
+          ),
+        ),
+      )
+      .catch(handleCloudError)
+      .finally(() => setCloudSeeding(false));
+  };
+
+  const handleUploadLegacyData = () => {
+    if (!isOwner || !legacyBackup || cloudSeeding) return;
+    setCloudSeeding(true);
+    void importDatabaseToCloud(legacyBackup)
+      .then(() =>
+        showToast(
+          t(
+            lang,
+            'ယခင် Browser ဒေတာများကို Firebase Cloud သို့ တင်ပြီးပါပြီ။',
+            'Previous browser data uploaded to Firebase Cloud.',
+          ),
+        ),
+      )
+      .catch(handleCloudError)
+      .finally(() => setCloudSeeding(false));
+  };
+
   const handleResetDatabase = () => {
-    if (!isOwner) return;
-    const seed = createSeedDatabase();
-    void importDatabaseToCloud({ ...seed, expenses: [], priceHistory: [] })
-      .then(() => showToast(t(lang, 'နမူနာဒေတာ ပြန်ထားပြီးပါပြီ။', 'Demo data loaded to Firebase Cloud.')))
-      .catch(handleCloudError);
+    handleLoadSampleData();
   };
 
   const visibleProducts = useMemo(() => {
@@ -924,6 +1323,18 @@ export default function App() {
         return t(lang, 'ဖုန်းနှင့် Accessories လက်ကျန်စီမံခန့်ခွဲမှု', 'Manage stock levels, pricing, and SKUs.');
       case 'sales':
         return t(lang, 'တစ်ရက်ချင်း အရောင်းစာရင်းနှင့် အစီရင်ခံစာ', 'Review invoices, daily totals, and exports.');
+      case 'transfers':
+        return t(
+          lang,
+          'ဆိုင်ခွဲ (၁) ↔ ဆိုင်ခွဲ (၂) ပစ္စည်းလွှဲပြောင်းမှုမှတ်တမ်း',
+          'Transfer inventory and audit stock movement between Branch 1 and Branch 2.',
+        );
+      case 'suppliers':
+        return t(
+          lang,
+          'Supplier စာရင်းနှင့် ပစ္စည်းအဝင် ဝယ်ယူမှုမှတ်တမ်း',
+          'Manage suppliers, record stock-in purchases, and track cost updates.',
+        );
       case 'repairs':
         return t(lang, 'ပြုပြင်ရေး လက်ခံမှတ်တမ်းနှင့် ဘောင်ချာများ', 'Track device intake, status, and service slips.');
       case 'expenses':
@@ -1310,11 +1721,76 @@ export default function App() {
         </header>
 
         <main className="mx-auto max-w-[1480px] p-4 sm:p-6 lg:p-7">
+          {isOwner && productsLoaded && db.products.length === 0 && db.sales.length === 0 && (
+            <div className="mb-5 flex flex-col gap-3 rounded-2xl border border-orange-200 bg-gradient-to-r from-orange-50 via-amber-50 to-white p-4 shadow-xs sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-orange-500/15 text-orange-600">
+                  <Database className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-zinc-900">
+                    {t(
+                      lang,
+                      'Firebase Cloud ချိတ်ဆက်ပြီးပါပြီ — ဒေတာ မရှိသေးပါ',
+                      'Firebase Cloud is connected and empty',
+                    )}
+                  </p>
+                  <p className="mt-0.5 text-xs text-zinc-600">
+                    {t(
+                      lang,
+                      'Database စာမျက်နှာတွင် စာရင်းများ မြင်နိုင်ရန် နမူနာဒေတာ ထည့်သွင်းပါ (သို့) ပထမဆုံး ပစ္စည်းအသစ် ထည့်ပါ။',
+                      'Load sample shop records, upload previous browser data, or add your first product to populate the database.',
+                    )}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {legacyBackup && (
+                  <button
+                    type="button"
+                    disabled={cloudSeeding}
+                    onClick={handleUploadLegacyData}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-orange-300 bg-white px-3.5 text-xs font-semibold text-orange-700 transition-colors hover:bg-orange-50 disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {cloudSeeding ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <CloudUpload className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    {t(lang, 'ယခင် Browser ဒေတာ တင်မည်', 'Upload Browser Data')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={cloudSeeding}
+                  onClick={handleLoadSampleData}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-orange-500 px-3.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-orange-600 disabled:opacity-60 whitespace-nowrap"
+                >
+                  {cloudSeeding ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Database className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  {t(lang, 'နမူနာဒေတာ ထည့်မည်', 'Load Sample Data')}
+                </button>
+                <button
+                  type="button"
+                  disabled={cloudSeeding}
+                  onClick={() => navigateToInventory({ openAdd: true })}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3.5 text-xs font-semibold text-zinc-800 transition-colors hover:border-zinc-300 hover:bg-zinc-50 disabled:opacity-60 whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  {t(lang, 'ပထမ ပစ္စည်းထည့်မည်', 'Add First Product')}
+                </button>
+              </div>
+            </div>
+          )}
           {effectiveView === 'dashboard' && isOwner && (
             <DashboardView
               products={visibleProducts}
               sales={visibleSales}
               repairs={db.repairs}
+              expenses={visibleExpenses}
               lang={lang}
               onNavigate={navigate}
               onOpenInventory={navigateToInventory}
@@ -1355,11 +1831,14 @@ export default function App() {
               settings={db.settings}
               canVoid={isOwner}
               canEdit={isOwner}
+              canDelete={isOwner}
               lockedBranch={lockedBranch}
               lang={lang}
               onViewReceipt={(invoice) => setReceipt({ type: 'sale', invoice })}
               onVoidInvoice={handleVoidInvoice}
               onUpdateInvoice={handleUpdateSale}
+              onDeleteInvoices={handleDeleteInvoices}
+              onCollectCreditPayment={isOwner ? handleCollectCreditPayment : undefined}
             />
           )}
           {effectiveView === 'expenses' && (
@@ -1385,6 +1864,27 @@ export default function App() {
               onUpdateRepair={handleUpdateRepair}
               onDeleteRepair={handleDeleteRepair}
               onPrintSlip={(ticket) => setReceipt({ type: 'repair', ticket })}
+            />
+          )}
+          {effectiveView === 'transfers' && isOwner && (
+            <TransfersView
+              products={db.products}
+              transfers={db.stockTransfers ?? []}
+              lang={lang}
+              onCreateTransfer={handleCreateStockTransfer}
+              onDeleteTransfer={handleDeleteStockTransfer}
+            />
+          )}
+          {effectiveView === 'suppliers' && isOwner && (
+            <SuppliersView
+              products={db.products}
+              suppliers={db.suppliers ?? []}
+              stockIns={db.stockIns ?? []}
+              lang={lang}
+              onSaveSupplier={handleSaveSupplier}
+              onDeleteSupplier={handleDeleteSupplier}
+              onRecordStockIn={handleRecordStockIn}
+              onDeleteStockIn={handleDeleteStockIn}
             />
           )}
           {effectiveView === 'prices' && isOwner && (
@@ -1415,6 +1915,7 @@ export default function App() {
               members={cloudMembers}
               invites={staffInvites}
               currentUserId={session.userId}
+              currentUserEmail={session.username}
               lang={lang}
               onUpdateSettings={handleUpdateSettings}
               onImportDatabase={handleImportDatabase}
@@ -1423,7 +1924,7 @@ export default function App() {
               onToggleInvite={handleToggleInvite}
               onDeleteInvite={handleDeleteInvite}
               onToggleMemberActive={handleToggleMemberActive}
-              onUpdateMemberName={handleUpdateMemberName}
+              onUpdateMemberAccess={handleUpdateMemberAccess}
               onDeleteMember={handleDeleteMember}
             />
           )}

@@ -2,6 +2,7 @@ import type { User } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   runTransaction,
@@ -19,16 +20,22 @@ import {
 import { generateId, getMaxSequence } from './format';
 import type {
   AuthSession,
+  CreditPaymentRecord,
   Customer,
+  PaymentMethod,
   PriceChangeEntry,
   Product,
   ProductBranchScope,
   RepairTicket,
   SaleInvoice,
+  SalePaymentStatus,
   ShopBranch,
   ShopDatabase,
   ShopExpense,
   ShopSettings,
+  StockInRecord,
+  StockTransfer,
+  Supplier,
 } from '../types/shop';
 
 export interface CloudMember {
@@ -48,7 +55,8 @@ export interface StaffInvite {
   id: string;
   email: string;
   displayName: string;
-  branch: ShopBranch;
+  role?: 'owner' | 'staff';
+  branch: ShopBranch | 'all';
   active: boolean;
   createdBy: string;
   createdAt: string;
@@ -169,19 +177,44 @@ export function sanitizeSaleForCloud(s: SaleInvoice) {
   const costTotal = safeItems.reduce((sum, i) => sum + i.costPrice * i.qty, 0);
   const discount = Math.min(subtotal, clampNum(s.discount, 0, subtotal, 0));
   const total = Math.max(0, subtotal - discount);
-  const amountReceived = Math.max(total, clampNum(s.amountReceived, 0, 10_000_000_000, total));
+  const rawBalanceDue =
+    typeof s.balanceDue === 'number' && Number.isFinite(s.balanceDue)
+      ? clampNum(s.balanceDue, 0, total, 0)
+      : 0;
+  const amountReceived =
+    rawBalanceDue > 0
+      ? clampNum(s.amountReceived, 0, total, Math.max(0, total - rawBalanceDue))
+      : Math.max(total, clampNum(s.amountReceived, 0, 10_000_000_000, total));
+  const computedBalanceDue =
+    rawBalanceDue > 0 ? Math.max(0, total - Math.min(total, amountReceived)) : 0;
+  const paymentStatus: SalePaymentStatus =
+    computedBalanceDue === 0 ? 'paid' : amountReceived > 0 ? 'partial' : 'unpaid';
   const validMethod = ['cash', 'kbzpay', 'wavepay', 'ayapay', 'cbpay', 'mmqr'].includes(
     s.paymentMethod,
   )
     ? s.paymentMethod
     : 'cash';
   const safePayments = Array.isArray(s.payments)
-    ? s.payments.slice(0, 10).map((p) => ({
+    ? s.payments.slice(0, 50).map((p) => ({
         method: ['cash', 'kbzpay', 'wavepay', 'ayapay', 'cbpay', 'mmqr'].includes(p.method)
           ? p.method
           : 'cash',
         amount: clampNum(p.amount, 0, 10_000_000_000, 0),
       }))
+    : undefined;
+  const safePaymentHistory = Array.isArray(s.paymentHistory)
+    ? s.paymentHistory.slice(0, 50).map((entry) =>
+        stripUndefined({
+          id: safeId(entry.id, 'PAY'),
+          amount: clampNum(entry.amount, 0, 10_000_000_000, 0),
+          method: ['cash', 'kbzpay', 'wavepay', 'ayapay', 'cbpay', 'mmqr'].includes(entry.method)
+            ? entry.method
+            : 'cash',
+          paidAt: clampStr(entry.paidAt, 64) || new Date().toISOString(),
+          note: entry.note ? clampStr(entry.note, 240) : undefined,
+          recordedByName: entry.recordedByName ? clampStr(entry.recordedByName, 120) : undefined,
+        }),
+      )
     : undefined;
 
   return stripUndefined({
@@ -204,7 +237,11 @@ export function sanitizeSaleForCloud(s: SaleInvoice) {
     payAmount:
       typeof s.payAmount === 'number' ? clampNum(s.payAmount, 0, 10_000_000_000, 0) : undefined,
     amountReceived,
-    changeAmount: Math.max(0, amountReceived - total),
+    changeAmount: computedBalanceDue > 0 ? 0 : Math.max(0, amountReceived - total),
+    balanceDue: computedBalanceDue > 0 || s.balanceDue !== undefined ? computedBalanceDue : undefined,
+    dueDate: s.dueDate ? clampStr(s.dueDate, 32) : undefined,
+    paymentStatus: computedBalanceDue > 0 || s.paymentStatus !== undefined ? paymentStatus : undefined,
+    paymentHistory: safePaymentHistory && safePaymentHistory.length > 0 ? safePaymentHistory : undefined,
     note: clampStr(s.note, 500),
     status: s.status === 'voided' ? 'voided' : 'completed',
     soldByUserId: clampStr(s.soldByUserId, 128) || 'unknown',
@@ -352,6 +389,9 @@ export async function resolveOrClaimMember(user: User): Promise<CloudMember | nu
 
   if (snap.exists()) {
     const existing = snap.data() as CloudMember;
+    if ((existing.email || '').trim().toLowerCase() !== email) {
+      return null;
+    }
     if (!existing.active) return existing;
     try {
       await updateDoc(memberRef, {
@@ -386,13 +426,19 @@ export async function resolveOrClaimMember(user: User): Promise<CloudMember | nu
     }
   }
 
-  // Check if Owner invited this Google email for Branch 1 or Branch 2
+  // Check if Owner invited this Google email as Co-Owner or Staff for Branch 1 / Branch 2
   const inviteId = emailToInviteId(email);
   const inviteRef = doc(firestoreDb, 'staffInvites', inviteId);
   let inviteSnap;
   try {
     inviteSnap = await getDoc(inviteRef);
   } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err ? String((err as { code: unknown }).code) : '';
+    if (code === 'permission-denied') {
+      // Rules deny reading missing or non-matching invite documents for outsiders.
+      return null;
+    }
     handleFirestoreError(err, OperationType.GET, `staffInvites/${inviteId}`);
   }
   if (!inviteSnap.exists()) return null;
@@ -402,12 +448,20 @@ export async function resolveOrClaimMember(user: User): Promise<CloudMember | nu
     return null;
   }
 
-  const staffMember: CloudMember = {
+  const inviteRole: 'owner' | 'staff' = invite.role === 'owner' ? 'owner' : 'staff';
+  const claimedMember: CloudMember = {
     uid,
     email,
-    displayName: clampStr(invite.displayName || user.displayName, 80) || 'Staff',
-    role: 'staff',
-    branch: invite.branch === 'branch2' ? 'branch2' : 'branch1',
+    displayName:
+      clampStr(invite.displayName || user.displayName, 80) ||
+      (inviteRole === 'owner' ? 'Owner' : 'Staff'),
+    role: inviteRole,
+    branch:
+      inviteRole === 'owner'
+        ? 'all'
+        : invite.branch === 'branch2'
+          ? 'branch2'
+          : 'branch1',
     active: true,
     inviteId,
     createdAt: now,
@@ -415,8 +469,8 @@ export async function resolveOrClaimMember(user: User): Promise<CloudMember | nu
     lastLoginAt: now,
   };
   try {
-    await setDoc(memberRef, { ...staffMember, serverUpdatedAt: serverTimestamp() });
-    return staffMember;
+    await setDoc(memberRef, { ...claimedMember, serverUpdatedAt: serverTimestamp() });
+    return claimedMember;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `members/${uid}`);
   }
@@ -434,17 +488,25 @@ export async function saveSettingsCloud(settings: ShopSettings): Promise<void> {
 export async function upsertStaffInviteCloud(payload: {
   email: string;
   displayName: string;
-  branch: ShopBranch;
+  role?: 'owner' | 'staff';
+  branch: ShopBranch | 'all';
   createdBy: string;
 }): Promise<StaffInvite> {
   const normEmail = payload.email.trim().toLowerCase();
+  if (normEmail === BOOTSTRAP_OWNER_EMAIL.toLowerCase()) {
+    throw new Error('Primary owner account is already permanently authorized.');
+  }
+  const role: 'owner' | 'staff' = payload.role === 'owner' ? 'owner' : 'staff';
+  const branch: ShopBranch | 'all' =
+    role === 'owner' ? 'all' : payload.branch === 'branch2' ? 'branch2' : 'branch1';
   const id = emailToInviteId(normEmail);
   const now = new Date().toISOString();
   const invite: StaffInvite = {
     id,
     email: normEmail,
-    displayName: clampStr(payload.displayName, 80) || 'Staff',
-    branch: payload.branch === 'branch2' ? 'branch2' : 'branch1',
+    displayName: clampStr(payload.displayName, 80) || (role === 'owner' ? 'Co-Owner' : 'Staff'),
+    role,
+    branch,
     active: true,
     createdBy: clampStr(payload.createdBy, 128),
     createdAt: now,
@@ -482,12 +544,29 @@ export async function deleteStaffInviteCloud(inviteId: string): Promise<void> {
 }
 
 export async function toggleMemberActiveCloud(member: CloudMember): Promise<void> {
+  const nextActive = !member.active;
+  const now = new Date().toISOString();
   try {
-    await updateDoc(doc(firestoreDb, 'members', member.uid), {
-      active: !member.active,
-      updatedAt: new Date().toISOString(),
+    const batch = writeBatch(firestoreDb);
+    batch.update(doc(firestoreDb, 'members', member.uid), {
+      active: nextActive,
+      updatedAt: now,
       serverUpdatedAt: serverTimestamp(),
     });
+    const normEmail = member.email.trim().toLowerCase();
+    if (normEmail && normEmail !== BOOTSTRAP_OWNER_EMAIL.toLowerCase()) {
+      const invId = member.inviteId || emailToInviteId(normEmail);
+      const invRef = doc(firestoreDb, 'staffInvites', invId);
+      const invSnap = await getDoc(invRef);
+      if (invSnap.exists()) {
+        batch.update(invRef, {
+          active: nextActive,
+          updatedAt: now,
+          serverUpdatedAt: serverTimestamp(),
+        });
+      }
+    }
+    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `members/${member.uid}`);
   }
@@ -510,9 +589,70 @@ export async function updateMemberDisplayNameCloud(
   }
 }
 
-export async function deleteMemberCloud(memberId: string): Promise<void> {
+export async function updateMemberAccessCloud(
+  memberId: string,
+  payload: {
+    displayName: string;
+    role: 'owner' | 'staff';
+    branch: ShopBranch | 'all';
+  },
+  memberEmail?: string,
+  inviteId?: string,
+): Promise<void> {
+  const clean = clampStr(payload.displayName, 80);
+  if (!clean) return;
+  const role: 'owner' | 'staff' = payload.role === 'owner' ? 'owner' : 'staff';
+  const branch: ShopBranch | 'all' =
+    role === 'owner' ? 'all' : payload.branch === 'branch2' ? 'branch2' : 'branch1';
+  const now = new Date().toISOString();
   try {
-    await deleteDoc(doc(firestoreDb, 'members', memberId));
+    const batch = writeBatch(firestoreDb);
+    batch.update(doc(firestoreDb, 'members', memberId), {
+      displayName: clean,
+      role,
+      branch,
+      updatedAt: now,
+      serverUpdatedAt: serverTimestamp(),
+    });
+    const normEmail = (memberEmail || '').trim().toLowerCase();
+    if (normEmail && normEmail !== BOOTSTRAP_OWNER_EMAIL.toLowerCase()) {
+      const invId = inviteId || emailToInviteId(normEmail);
+      const invRef = doc(firestoreDb, 'staffInvites', invId);
+      const invSnap = await getDoc(invRef);
+      if (invSnap.exists()) {
+        batch.update(invRef, {
+          displayName: clean,
+          role,
+          branch,
+          updatedAt: now,
+          serverUpdatedAt: serverTimestamp(),
+        });
+      }
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `members/${memberId}`);
+  }
+}
+
+export async function deleteMemberCloud(
+  memberId: string,
+  memberEmail?: string,
+  inviteId?: string,
+): Promise<void> {
+  try {
+    const batch = writeBatch(firestoreDb);
+    batch.delete(doc(firestoreDb, 'members', memberId));
+    const inviteIds = new Set<string>();
+    if (inviteId) inviteIds.add(inviteId);
+    const normEmail = (memberEmail || '').trim().toLowerCase();
+    if (normEmail && normEmail !== BOOTSTRAP_OWNER_EMAIL.toLowerCase()) {
+      inviteIds.add(emailToInviteId(normEmail));
+    }
+    for (const id of inviteIds) {
+      batch.delete(doc(firestoreDb, 'staffInvites', id));
+    }
+    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `members/${memberId}`);
   }
@@ -864,6 +1004,81 @@ export async function voidSaleCloud(
   }
 }
 
+export async function deleteSalesCloud(
+  invoiceIds: string[],
+  allSales: SaleInvoice[],
+  allProducts: Product[],
+  restoreStock = true,
+): Promise<number> {
+  const idSet = new Set(invoiceIds.filter(Boolean));
+  const targets = allSales.filter((s) => idSet.has(s.id));
+  if (targets.length === 0) return 0;
+
+  const remainingSales = allSales.filter((s) => !idSet.has(s.id));
+  const { bySku, byId } = computeLastSold(remainingSales);
+  const restoreMap = new Map<string, number>();
+  const affectedSkus = new Set<string>();
+  const affectedProductIds = new Set<string>();
+
+  for (const inv of targets) {
+    for (const item of inv.items) {
+      const qty = Math.max(0, Math.round(Number(item.qty) || 0));
+      affectedProductIds.add(item.productId);
+      const normSku = item.sku.trim().toLowerCase();
+      if (normSku) affectedSkus.add(normSku);
+      if (restoreStock && inv.status === 'completed' && qty > 0) {
+        restoreMap.set(item.productId, (restoreMap.get(item.productId) ?? 0) + qty);
+      }
+    }
+  }
+
+  const now = new Date().toISOString();
+  type BatchOp =
+    | { kind: 'deleteSale'; id: string }
+    | { kind: 'updateProduct'; id: string; data: Record<string, unknown> };
+  const ops: BatchOp[] = [];
+
+  for (const inv of targets) {
+    ops.push({ kind: 'deleteSale', id: inv.id });
+  }
+
+  for (const p of allProducts) {
+    const add = restoreMap.get(p.id) ?? 0;
+    const normSku = p.sku.trim().toLowerCase();
+    const touched =
+      add > 0 || affectedProductIds.has(p.id) || Boolean(normSku && affectedSkus.has(normSku));
+    if (!touched) continue;
+
+    const nextLastSold = (normSku ? bySku.get(normSku) : undefined) ?? byId.get(p.id);
+    const data: Record<string, unknown> = {
+      updatedAt: now,
+      serverUpdatedAt: serverTimestamp(),
+      ...(add > 0 ? { stock: Math.min(1_000_000, p.stock + add) } : {}),
+      ...(nextLastSold ? { lastSoldAt: nextLastSold } : { lastSoldAt: deleteField() }),
+    };
+    ops.push({ kind: 'updateProduct', id: p.id, data });
+  }
+
+  const CHUNK = 400;
+  for (let i = 0; i < ops.length; i += CHUNK) {
+    const batch = writeBatch(firestoreDb);
+    for (const op of ops.slice(i, i + CHUNK)) {
+      if (op.kind === 'deleteSale') {
+        batch.delete(doc(firestoreDb, 'sales', op.id));
+      } else {
+        batch.update(doc(firestoreDb, 'products', op.id), op.data);
+      }
+    }
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, 'sales/batch_delete');
+    }
+  }
+
+  return targets.length;
+}
+
 export async function updateSaleCloud(
   updated: SaleInvoice,
   allSales: SaleInvoice[],
@@ -983,6 +1198,362 @@ export async function deleteCustomerCloud(customerId: string): Promise<void> {
   }
 }
 
+export function sanitizeStockTransferForCloud(tr: StockTransfer) {
+  const id = safeId(tr.id, 'TRF');
+  return stripUndefined({
+    id,
+    productId: clampStr(tr.productId, 128),
+    targetProductId: tr.targetProductId ? clampStr(tr.targetProductId, 128) : undefined,
+    sku: clampStr(tr.sku, 64),
+    productName: clampStr(tr.productName, 140) || 'Product',
+    fromBranch: tr.fromBranch === 'branch2' ? 'branch2' : 'branch1',
+    toBranch: tr.toBranch === 'branch2' ? 'branch2' : 'branch1',
+    qty: Math.max(1, clampNum(tr.qty, 1, 1_000_000, 1)),
+    sharedStock: typeof tr.sharedStock === 'boolean' ? tr.sharedStock : undefined,
+    note: tr.note ? clampStr(tr.note, 500) : undefined,
+    transferredByUserId: clampStr(tr.transferredByUserId, 128) || 'unknown',
+    transferredByName: tr.transferredByName ? clampStr(tr.transferredByName, 120) : undefined,
+    createdAt: clampStr(tr.createdAt, 64) || new Date().toISOString(),
+    serverUpdatedAt: serverTimestamp(),
+  });
+}
+
+export function sanitizeSupplierForCloud(s: Supplier) {
+  const id = safeId(s.id, 'SUP');
+  const now = new Date().toISOString();
+  return stripUndefined({
+    id,
+    name: clampStr(s.name, 140) || 'Supplier',
+    phone: clampStr(s.phone, 80),
+    address: clampStr(s.address, 300),
+    notes: clampStr(s.notes, 500),
+    createdAt: clampStr(s.createdAt, 64) || now,
+    updatedAt: clampStr(s.updatedAt, 64) || now,
+    serverUpdatedAt: serverTimestamp(),
+  });
+}
+
+export function sanitizeStockInForCloud(rec: StockInRecord) {
+  const id = safeId(rec.id, 'STI');
+  const qty = Math.max(1, clampNum(rec.qty, 1, 1_000_000, 1));
+  const unitCost = clampNum(rec.unitCost, 0, 1_000_000_000, 0);
+  const validBranch: ProductBranchScope =
+    rec.branch === 'branch1' || rec.branch === 'branch2' ? rec.branch : 'both';
+  return stripUndefined({
+    id,
+    supplierId: rec.supplierId ? clampStr(rec.supplierId, 128) : null,
+    supplierName: clampStr(rec.supplierName, 140) || 'Supplier',
+    productId: clampStr(rec.productId, 128),
+    sku: clampStr(rec.sku, 64),
+    productName: clampStr(rec.productName, 140) || 'Product',
+    branch: validBranch,
+    qty,
+    unitCost,
+    totalCost: Math.min(10_000_000_000, qty * unitCost),
+    previousCostPrice: clampNum(rec.previousCostPrice, 0, 1_000_000_000, 0),
+    costUpdated: Boolean(rec.costUpdated),
+    purchasedDate: clampStr(rec.purchasedDate, 32) || new Date().toISOString().slice(0, 10),
+    note: rec.note ? clampStr(rec.note, 500) : undefined,
+    recordedByUserId: clampStr(rec.recordedByUserId, 128) || 'unknown',
+    recordedByName: rec.recordedByName ? clampStr(rec.recordedByName, 120) : undefined,
+    createdAt: clampStr(rec.createdAt, 64) || new Date().toISOString(),
+    serverUpdatedAt: serverTimestamp(),
+  });
+}
+
+export async function recordCreditPaymentCloud(
+  invoice: SaleInvoice,
+  amount: number,
+  method: PaymentMethod,
+  note: string,
+  session: AuthSession,
+): Promise<SaleInvoice> {
+  const currentDue = Math.max(0, Math.round(Number(invoice.balanceDue) || 0));
+  const payAmt = Math.min(currentDue, Math.max(0, Math.round(amount)));
+  if (payAmt <= 0) return invoice;
+
+  const now = new Date().toISOString();
+  const nextReceived = Math.min(invoice.total, Math.round((invoice.amountReceived || 0) + payAmt));
+  const nextDue = Math.max(0, invoice.total - nextReceived);
+  const nextStatus: SalePaymentStatus =
+    nextDue === 0 ? 'paid' : nextReceived > 0 ? 'partial' : 'unpaid';
+
+  const prevPayments = Array.isArray(invoice.payments) ? invoice.payments : [];
+  const nextPayments = [...prevPayments, { method, amount: payAmt }];
+  const cashAmount = nextPayments
+    .filter((p) => p.method === 'cash')
+    .reduce((sum, p) => sum + p.amount, 0);
+  const payAmount = nextPayments
+    .filter((p) => p.method !== 'cash')
+    .reduce((sum, p) => sum + p.amount, 0);
+
+  const prevHistory = Array.isArray(invoice.paymentHistory) ? invoice.paymentHistory : [];
+  const newEntry: CreditPaymentRecord = {
+    id: generateId('PAY'),
+    amount: payAmt,
+    method,
+    paidAt: now,
+    note: note.trim() || undefined,
+    recordedByName: session.displayName,
+  };
+
+  const updated: SaleInvoice = {
+    ...invoice,
+    payments: nextPayments,
+    cashAmount,
+    payAmount,
+    amountReceived: nextReceived,
+    changeAmount: 0,
+    balanceDue: nextDue,
+    paymentStatus: nextStatus,
+    paymentHistory: [...prevHistory, newEntry],
+  };
+
+  try {
+    await setDoc(doc(firestoreDb, 'sales', invoice.id), sanitizeSaleForCloud(updated));
+    return updated;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `sales/${invoice.id}`);
+  }
+}
+
+export async function createStockTransferCloud(
+  payload: {
+    sourceProduct: Product;
+    fromBranch: ShopBranch;
+    toBranch: ShopBranch;
+    qty: number;
+    note?: string;
+  },
+  allProducts: Product[],
+  session: AuthSession,
+): Promise<StockTransfer> {
+  const { sourceProduct, fromBranch, toBranch } = payload;
+  const qty = Math.max(1, Math.round(payload.qty));
+  if (fromBranch === toBranch) {
+    throw new Error('Source and destination branches must be different.');
+  }
+  const now = new Date().toISOString();
+  const isShared = (sourceProduct.branch ?? 'both') === 'both';
+  const batch = writeBatch(firestoreDb);
+  let targetProductId: string | undefined;
+
+  if (!isShared) {
+    // Decrement source branch product stock
+    batch.update(doc(firestoreDb, 'products', sourceProduct.id), {
+      stock: Math.max(0, sourceProduct.stock - qty),
+      updatedAt: now,
+      serverUpdatedAt: serverTimestamp(),
+    });
+
+    // Find matching destination-branch product by SKU
+    const normSku = sourceProduct.sku.trim().toLowerCase();
+    const existingTarget = normSku
+      ? allProducts.find(
+          (p) =>
+            p.id !== sourceProduct.id &&
+            p.branch === toBranch &&
+            p.sku.trim().toLowerCase() === normSku,
+        )
+      : undefined;
+
+    if (existingTarget) {
+      targetProductId = existingTarget.id;
+      batch.update(doc(firestoreDb, 'products', existingTarget.id), {
+        stock: Math.min(1_000_000, existingTarget.stock + qty),
+        updatedAt: now,
+        serverUpdatedAt: serverTimestamp(),
+      });
+    } else {
+      const cloned: Product = {
+        ...sourceProduct,
+        id: generateId('PRD'),
+        branch: toBranch,
+        stock: qty,
+        imei: '',
+        imei2: '',
+        stockInDate: now,
+        lastSoldAt: undefined,
+        createdAt: now,
+        updatedAt: now,
+      };
+      targetProductId = cloned.id;
+      batch.set(doc(firestoreDb, 'products', cloned.id), sanitizeProductForCloud(cloned));
+    }
+  }
+
+  const transfer: StockTransfer = {
+    id: generateId('TRF'),
+    productId: sourceProduct.id,
+    targetProductId,
+    sku: sourceProduct.sku,
+    productName: sourceProduct.name,
+    fromBranch,
+    toBranch,
+    qty,
+    sharedStock: isShared,
+    note: payload.note?.trim() || undefined,
+    transferredByUserId: session.userId,
+    transferredByName: session.displayName,
+    createdAt: now,
+  };
+  batch.set(
+    doc(firestoreDb, 'stockTransfers', transfer.id),
+    sanitizeStockTransferForCloud(transfer),
+  );
+
+  try {
+    await batch.commit();
+    return transfer;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `stockTransfers/${transfer.id}`);
+  }
+}
+
+export async function deleteStockTransferCloud(transferId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(firestoreDb, 'stockTransfers', transferId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `stockTransfers/${transferId}`);
+  }
+}
+
+export async function saveSupplierCloud(supplier: Supplier): Promise<void> {
+  try {
+    await setDoc(doc(firestoreDb, 'suppliers', supplier.id), sanitizeSupplierForCloud(supplier));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `suppliers/${supplier.id}`);
+  }
+}
+
+export async function deleteSupplierCloud(supplierId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(firestoreDb, 'suppliers', supplierId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `suppliers/${supplierId}`);
+  }
+}
+
+export async function recordStockInCloud(
+  payload: {
+    supplierId?: string | null;
+    supplierName: string;
+    product: Product;
+    qty: number;
+    unitCost: number;
+    purchasedDate: string;
+    note?: string;
+    updateCostPrice: boolean;
+    syncCostBySku: boolean;
+  },
+  allProducts: Product[],
+  session: AuthSession,
+): Promise<StockInRecord> {
+  const { product, supplierId, supplierName, purchasedDate, note, updateCostPrice, syncCostBySku } =
+    payload;
+  const qty = Math.max(1, Math.round(payload.qty));
+  const unitCost = clampNum(payload.unitCost, 0, 1_000_000_000, product.costPrice);
+  const now = new Date().toISOString();
+  const costChanged = updateCostPrice && unitCost !== product.costPrice;
+  const batch = writeBatch(firestoreDb);
+
+  const productPatch: Record<string, unknown> = {
+    stock: Math.min(1_000_000, product.stock + qty),
+    stockInDate: purchasedDate || now,
+    updatedAt: now,
+    serverUpdatedAt: serverTimestamp(),
+  };
+  if (costChanged) {
+    productPatch.costPrice = unitCost;
+  }
+  batch.update(doc(firestoreDb, 'products', product.id), productPatch);
+
+  if (costChanged) {
+    const entry: PriceChangeEntry = {
+      id: generateId('PRC'),
+      productId: product.id,
+      sku: product.sku,
+      productName: product.name,
+      branch: product.branch ?? 'both',
+      oldCostPrice: product.costPrice,
+      newCostPrice: unitCost,
+      oldSellPrice: product.sellPrice,
+      newSellPrice: product.sellPrice,
+      reason: `Stock-In from ${supplierName.trim() || 'Supplier'}`,
+      changedByUserId: session.userId,
+      changedByName: session.displayName,
+      changedAt: now,
+    };
+    batch.set(doc(firestoreDb, 'priceHistory', entry.id), sanitizePriceHistoryForCloud(entry));
+
+    const normSku = product.sku.trim().toLowerCase();
+    if (syncCostBySku && normSku) {
+      for (const p of allProducts) {
+        if (p.id === product.id) continue;
+        if (p.sku.trim().toLowerCase() === normSku && p.costPrice !== unitCost) {
+          batch.update(doc(firestoreDb, 'products', p.id), {
+            costPrice: unitCost,
+            updatedAt: now,
+            serverUpdatedAt: serverTimestamp(),
+          });
+          const synced: PriceChangeEntry = {
+            id: generateId('PRC'),
+            productId: p.id,
+            sku: p.sku,
+            productName: p.name,
+            branch: p.branch ?? 'both',
+            oldCostPrice: p.costPrice,
+            newCostPrice: unitCost,
+            oldSellPrice: p.sellPrice,
+            newSellPrice: p.sellPrice,
+            reason: 'Auto-synced cost by SKU (Stock-In)',
+            changedByUserId: session.userId,
+            changedByName: session.displayName,
+            changedAt: now,
+          };
+          batch.set(doc(firestoreDb, 'priceHistory', synced.id), sanitizePriceHistoryForCloud(synced));
+        }
+      }
+    }
+  }
+
+  const record: StockInRecord = {
+    id: generateId('STI'),
+    supplierId: supplierId ?? null,
+    supplierName: supplierName.trim() || 'Supplier',
+    productId: product.id,
+    sku: product.sku,
+    productName: product.name,
+    branch: product.branch ?? 'both',
+    qty,
+    unitCost,
+    totalCost: Math.min(10_000_000_000, qty * unitCost),
+    previousCostPrice: product.costPrice,
+    costUpdated: costChanged,
+    purchasedDate: purchasedDate || now.slice(0, 10),
+    note: note?.trim() || undefined,
+    recordedByUserId: session.userId,
+    recordedByName: session.displayName,
+    createdAt: now,
+  };
+  batch.set(doc(firestoreDb, 'stockIns', record.id), sanitizeStockInForCloud(record));
+
+  try {
+    await batch.commit();
+    return record;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `stockIns/${record.id}`);
+  }
+}
+
+export async function deleteStockInCloud(stockInId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(firestoreDb, 'stockIns', stockInId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `stockIns/${stockInId}`);
+  }
+}
+
 // Explicit Owner action: upload a backup JSON or seed dataset to Firestore in safe chunks
 export async function importDatabaseToCloud(nextDb: ShopDatabase): Promise<void> {
   const ops: Array<{ col: string; id: string; data: Record<string, unknown> }> = [];
@@ -1011,6 +1582,18 @@ export async function importDatabaseToCloud(nextDb: ShopDatabase): Promise<void>
   for (const h of nextDb.priceHistory ?? []) {
     const clean = sanitizePriceHistoryForCloud(h);
     ops.push({ col: 'priceHistory', id: String(clean.id), data: clean });
+  }
+  for (const tr of nextDb.stockTransfers ?? []) {
+    const clean = sanitizeStockTransferForCloud(tr);
+    ops.push({ col: 'stockTransfers', id: String(clean.id), data: clean });
+  }
+  for (const sup of nextDb.suppliers ?? []) {
+    const clean = sanitizeSupplierForCloud(sup);
+    ops.push({ col: 'suppliers', id: String(clean.id), data: clean });
+  }
+  for (const si of nextDb.stockIns ?? []) {
+    const clean = sanitizeStockInForCloud(si);
+    ops.push({ col: 'stockIns', id: String(clean.id), data: clean });
   }
 
   ops.push({

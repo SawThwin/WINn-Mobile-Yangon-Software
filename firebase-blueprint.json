@@ -21,13 +21,14 @@
     },
     "StaffInvite": {
       "title": "StaffInvite",
-      "description": "Owner-issued Google email invitation mapping a staff member to Branch 1 or Branch 2.",
+      "description": "Owner-issued Google email invitation mapping a co-owner (all branches) or staff member (Branch 1 or Branch 2).",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "branch": { "type": "string", "enum": ["branch1", "branch2"] },
+        "role": { "type": "string", "enum": ["owner", "staff"] },
+        "branch": { "type": "string", "enum": ["branch1", "branch2", "all"] },
         "active": { "type": "boolean" },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
         "createdAt": { "type": "string", "maxLength": 64 },

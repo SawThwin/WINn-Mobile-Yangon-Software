@@ -15,6 +15,7 @@ import type {
   ShopBranch,
   ShopSettings,
 } from '../types/shop';
+import { CATALOG_MODELS, mergeUniqueOptions } from '../data/productCatalog';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface RepairsViewProps {
@@ -93,6 +94,23 @@ export function RepairsView({
   const [form, setForm] = useState<RepairFormState>(() => emptyRepairForm(defaultBranch));
   const [formError, setFormError] = useState('');
   const [pendingDelete, setPendingDelete] = useState<RepairTicket | null>(null);
+
+  const brandOptions = useMemo(
+    () =>
+      mergeUniqueOptions(
+        repairs.map((r) => r.deviceBrand),
+        CATALOG_MODELS.filter((m) => m.category !== 'accessory').map((m) => m.brand),
+      ),
+    [repairs],
+  );
+  const modelOptions = useMemo(
+    () =>
+      mergeUniqueOptions(
+        repairs.map((r) => r.deviceModel),
+        CATALOG_MODELS.filter((m) => m.category !== 'accessory').map((m) => m.name),
+      ),
+    [repairs],
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -471,10 +489,16 @@ export function RepairsView({
                   <span className="font-medium text-slate-700">Brand</span>
                   <input
                     type="text"
+                    list="repair-brand-options"
                     value={form.deviceBrand}
                     onChange={(e) => setForm({ ...form, deviceBrand: e.target.value })}
                     className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 focus:border-[#F97316] focus:outline-none"
                   />
+                  <datalist id="repair-brand-options">
+                    {brandOptions.map((b) => (
+                      <option key={b} value={b} />
+                    ))}
+                  </datalist>
                 </label>
                 <label className="flex flex-col gap-1.5 sm:col-span-2">
                   <span className="font-medium text-slate-700">
@@ -482,11 +506,17 @@ export function RepairsView({
                   </span>
                   <input
                     type="text"
+                    list="repair-model-options"
                     value={form.deviceModel}
                     onChange={(e) => setForm({ ...form, deviceModel: e.target.value })}
-                    placeholder="iPhone 14 Pro"
+                    placeholder={t(lang, 'ရွေးပါ (သို့) ရိုက်ထည့်ပါ...', 'Select or type model...')}
                     className="min-h-[38px] w-full rounded-lg border border-slate-200 px-3 focus:border-[#F97316] focus:outline-none"
                   />
+                  <datalist id="repair-model-options">
+                    {modelOptions.map((m) => (
+                      <option key={m} value={m} />
+                    ))}
+                  </datalist>
                 </label>
               </div>
 
